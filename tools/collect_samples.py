@@ -6,9 +6,13 @@ Uso:
     python tools/collect_samples.py --out data/samples.npz
     python tools/collect_samples.py --replace LC        # regrava L e C do zero
 
+Modo guiado, para as letras dinamicas (cada rajada tem tamanho fixo):
+    python tools/collect_samples.py --letras HJKXYZ --burst 36
+
 Controles (janela):
     A..Z     escolhe a letra e comeca a gravar essa letra
-    ESPACO   pausa / continua a gravacao
+    ESPACO   pausa / continua a gravacao (modo livre)
+    ENTER    dispara uma rajada guiada (contagem + --burst quadros; modo --letras)
     0        reinicia as amostras DESTA sessao (nao mexe nas ja salvas)
     ESC      salva e sai
 
@@ -16,11 +20,18 @@ O que e salvo sao os 21 landmarks (x, y, z normalizados) de cada quadro
 gravado, nao as features prontas: assim o dataset sobrevive a mudancas no
 extrator de features. O treino recompoe as features a partir dos landmarks.
 
-Cada rajada de gravacao de uma letra forma um GRUPO (`groups`): os quadros
-consecutivos do mesmo grupo dao as features de movimento no treino do
-classificador temporal (letras dinamicas H, J, K, X, Y, Z). `times` guarda o
-timestamp de cada quadro para as velocidades nao mentirem nos vao da
-gravacao.
+No modo livre, cada rajada de gravacao de uma letra forma um GRUPO
+(`groups`): os quadros consecutivos do mesmo grupo dao as features de
+movimento no treino do classificador temporal (letras dinamicas H, J, K,
+X, Y, Z). `times` guarda o timestamp de cada quadro para as velocidades
+nao mentirem nos vao da gravacao.
+
+No modo guiado (`--letras`), uma rajada comeca com contagem regressiva
+(`--pre` s) e termina so depois de `--burst` quadros com a mao vista
+(36 ~ 1.2 s a 30 fps) -- assim todas as rajadas das 6 dinamicas ficam do
+mesmo tamanho e com movimento comparavel. Ao fim de cada rajada, o
+deslocamento da mao e medido e rajadas quase paradas sao marcadas na
+tela: letra dinamica sem movimento nao treina nada.
 """
 
 from __future__ import annotations
@@ -35,11 +46,27 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from libras.core.features import HandHistory
 from libras.core.hand_tracker import HandTracker
-from libras.signs.dactylology import LETTERS
+from libras.signs.dactylology import DYNAMIC_LETTERS, LETTERS
 
 WINDOW = "Gravar amostras (A-Z)"
 ALPHABET = [let.name for let in LETTERS]
+
+
+def decode_letras(texto: str) -> list:
+    """'hjkxyz' | 'H, J, K' -> ['H','J','K','X','Y','Z'] (sem repetir).
+
+    Letras fora do alfabeto sao ignoradas, e a ordem de quem pediu e
+    mantida -- a lista do modo guiado segue a ordem do usuario.
+    """
+    letras = []
+    seen = set()
+    for ch in texto.upper():
+        if ch.isalpha() and ch in ALPHABET and ch not in seen:
+            letras.append(ch)
+            seen.add(ch)
+    return letras
 
 
 def load_dataset(path: Path):
@@ -83,7 +110,7 @@ def save_dataset(path: Path, lm, labels, presence, handedness, groups, times) ->
     )
 
 
-def draw(frame, label, recording, counts, session, total, fps):
+def draw(frame, label, recording, counts, session, total, fps, guia=None):
     out = frame.copy()
     h, w = out.shape[:2]
     cv2.rectangle(out, (0, 0), (w, 84), (18, 18, 18), -1)
@@ -91,15 +118,8 @@ def draw(frame, label, recording, counts, session, total, fps):
     cor = (0, 220, 0) if recording else (140, 140, 140)
     estado = "GRAVANDO" if recording else ("pausado" if label else "escolha uma letra")
     cv2.putText(out, f"{letra}   {estado}", (16, 46), cv2.FONT_HERSHEY_SIMPLEX, 1.2, cor, 3)
-    cv2.putText(
-        out,
-        f"desta sessao: {session}   total: {total}   {fps:.0f} fps",
-        (16, 74),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.5,
-        (200, 200, 200),
-        1,
-    )
+    sessao_txt = f"desta sessao: {session}   total: {total}   {fps:.0f} fps"
+    cv2.putText(out, sessao_txt, (16, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
     # contagem por letra ja gravada
     parts = [f"{k}:{v}" for k, v in sorted(counts.items())]
     linha = "  ".join(parts)
@@ -113,6 +133,51 @@ def draw(frame, label, recording, counts, session, total, fps):
         (120, 120, 120),
         1,
     )
+    if guia:
+        # contagem regressiva: um digito grande no meio, para se preparar
+        if guia.get("contagem") is not None:
+            cv2.putText(
+                out,
+                str(max(1, int(round(guia["contagem"])))),
+                (w // 2 - 30, h // 2 + 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                3.0,
+                (90, 220, 255),
+                8,
+            )
+            aviso = "PREPARE O MOVIMENTO"
+            if label in DYNAMIC_LETTERS:
+                aviso = f"PREPARE O MOVIMENTO DA {label}"
+            cv2.putText(
+                out,
+                aviso,
+                (w // 2 - 260, h // 2 + 90),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (90, 220, 255),
+                2,
+            )
+        if guia.get("resto") is not None:
+            feito = guia["burst"] - guia["resto"]
+            cv2.putText(
+                out,
+                f"rajada {feito}/{guia['burst']}  [{letra}]",
+                (w // 2 - 120, 46),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.9,
+                (80, 255, 80),
+                2,
+            )
+        if guia.get("msg"):
+            cv2.putText(
+                out,
+                guia["msg"],
+                (16, h - 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (150, 200, 255),
+                2,
+            )
     return out
 
 
@@ -133,7 +198,31 @@ def main(argv=None):
         default="",
         help="letras a descartar do dataset antes de gravar (ex.: 'LC' regrava L e C do zero)",
     )
+    ap.add_argument(
+        "--letras",
+        default="",
+        help="modo guiado para as letras listadas (ex.: 'HJKXYZ', aceita virgulas): "
+        "ENTER dispara contagem + rajada de tamanho fixo que termina sozinha",
+    )
+    ap.add_argument(
+        "--burst",
+        type=int,
+        default=36,
+        help="quadros por rajada guiada (36 ~ 1.2 s a 30 fps)",
+    )
+    ap.add_argument(
+        "--pre",
+        type=float,
+        default=1.0,
+        help="segundos de contagem regressiva antes de cada rajada guiada",
+    )
     args = ap.parse_args(argv)
+
+    guiado = decode_letras(args.letras)
+    if args.letras.strip() and not guiado:
+        print(f"--letras sem letra valida: {args.letras!r}", file=sys.stderr)
+        return 1
+    burst_total = max(4, int(args.burst))
 
     out_path = Path(args.out)
     lm, labels, presence, handedness, groups, times = load_dataset(out_path)
@@ -166,6 +255,28 @@ def main(argv=None):
     frame_i = 0
     prev = time.time()
     fps = 0.0
+
+    # estado do modo guiado: contagem em curso, quadros restantes da rajada
+    # e a mao ja vista nela (para o diagnostico de movimento no fim)
+    conta_ate = None
+    resto = 0
+    rajada_hands: list = []
+    rajada_times: list = []
+    msg_guia = ""
+    if guiado:
+        label = guiado[0]
+
+    def iniciar_rajada():
+        """Contagem e depois rajada de tamanho fixo (modo guiado).
+
+        Com rajada em contagem ou em gravacao, Enter/espaco sao ignorados.
+        """
+        nonlocal conta_ate, msg_guia
+        if conta_ate is not None or resto > 0:
+            return
+        conta_ate = time.time() + args.pre
+        msg_guia = ""
+
     while True:
         ok, frame = cap.read()
         if not ok:
@@ -179,12 +290,22 @@ def main(argv=None):
         hands = tracker.process(frame)
         hand = hands[0] if hands else None
         gravou = False
+
+        # contagem acabou: comeca a rajada guiada (grupo novo)
+        if conta_ate is not None and now >= conta_ate:
+            conta_ate = None
+            resto = burst_total
+            recording = True
+            rajada_hands = []
+            rajada_times = []
+            next_group += 1  # nova rajada: novo grupo temporal
+
         if (
             hand is not None
             and recording
             and label is not None
             and hand.presence >= args.min_presence
-            and frame_i % max(args.stride, 1) == 0
+            and (guiado or frame_i % max(args.stride, 1) == 0)
         ):
             lm = np.concatenate([lm, hand.landmarks[None, :, :3].astype(np.float32)])
             labels = np.concatenate([labels, np.array([label], "U1")])
@@ -196,6 +317,24 @@ def main(argv=None):
             times = np.append(times, now).astype(np.float64)
             session += 1
             gravou = True
+            rajada_hands.append(hand)
+            rajada_times.append(now)
+            if guiado and resto > 0:
+                resto -= 1
+                if resto == 0:  # rajada guiada completa
+                    recording = False
+                    hist = HandHistory()
+                    for h, t in zip(rajada_hands, rajada_times, strict=False):
+                        hist.push(h, t)
+                    disp = hist.displacement()
+                    if label in DYNAMIC_LETTERS and disp < 0.15:
+                        msg_guia = (
+                            f"{label}: rajada quase parada "
+                            f"(deslocamento {disp:.2f}) -- repita com mais movimento"
+                        )
+                    else:
+                        msg_guia = f"{label}: rajada gravada (deslocamento {disp:.2f})"
+                    rajada_hands, rajada_times = [], []
 
         if hand is not None:
             px = hand.landmarks[:, :2] * np.array([frame.shape[1], frame.shape[0]])
@@ -206,12 +345,25 @@ def main(argv=None):
         counts = {k: v for k, v in counts.items() if v}
         if gravou:
             cv2.circle(frame, (frame.shape[1] - 30, 30), 10, (0, 0, 255), -1)
-        cv2.imshow(WINDOW, draw(frame, label, recording, counts, session, len(labels), fps))
+        guia = None
+        if guiado:
+            guia = {
+                "contagem": None if conta_ate is None else conta_ate - now,
+                "resto": None if resto <= 0 else resto,
+                "burst": burst_total,
+                "msg": msg_guia,
+            }
+        cv2.imshow(
+            WINDOW, draw(frame, label, recording, counts, session, len(labels), fps, guia)
+        )
         key = cv2.waitKey(1) & 0xFF
         if key == 27:  # ESC: sai (Q e uma letra!)
             break
-        elif key == ord(" "):
-            recording = not recording
+        elif key in (ord(" "), 13):  # espaco: pausa livre / Enter: rajada guiada
+            if guiado:
+                iniciar_rajada()
+            else:
+                recording = not recording
         elif key == ord("0"):
             lm, labels, presence, handedness = (
                 lm[:n_base],
@@ -219,13 +371,16 @@ def main(argv=None):
                 presence[:n_base],
                 handedness[:n_base],
             )
+            groups, times = groups[:n_base], times[:n_base]
+            next_group = int(groups.max()) + 1 if len(groups) else 0
             session = 0
         elif 97 <= key <= 122:  # a..z
             letra = chr(key).upper()
             if letra in ALPHABET:
                 label = letra
-                recording = True
-                next_group += 1  # nova rajada: novo grupo temporal
+                recording = not guiado  # guiado grava so por contagem
+                if not guiado:
+                    next_group += 1  # nova rajada: novo grupo temporal
 
     cap.release()
     cv2.destroyAllWindows()

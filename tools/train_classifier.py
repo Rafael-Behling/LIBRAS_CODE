@@ -14,6 +14,15 @@ nao aparece num quadro so; elas seguem pelas regras com historico. No modo
 (grupos do `tools/collect_samples.py`) e salva
 `models/dactylology_motion_clf.npz`, que cobre as dinamicas.
 
+Um detalhe do `--motion` que importa: cada rajada rende VARIAS janelas
+suficientes (os ultimos 4..30 quadros), e nao um vetor so do fim da rajada.
+No app o modelo temporal ve a qualquer momento o vencedor da janela
+deslizante (até 30 quadros), nao o quadro final do gesto; treinar so com o
+fim criaria um modelo que so reconhece letra quando o movimento ja acabou.
+As janelas da mesma rajada sao quase duplicatas, entao o teste segura
+RAJADAS inteiras de cada letra (e nao janelas soltas), senao a acuracia
+vazaria treino->teste.
+
 A avaliacao segura 20% das amostras de CADA letra para teste, imprime a
 acuracia e as confusoes mais comuns (onde o modelo troca A por B).
 """
@@ -37,6 +46,9 @@ from libras.signs.dactylology import DYNAMIC_LETTERS
 # movimento nao aparece num quadro estatico, entao elas saem do modelo e
 # seguem pelas regras com historico. As outras 20 sao estaticas.
 DEFAULT_DROP = set(DYNAMIC_LETTERS)
+
+# mesma janela do runtime: HandHistory guarda ate 30 quadros da mao
+WINDOW_MAX = 30
 
 
 def load_features(path: Path, drop=DEFAULT_DROP):
@@ -92,10 +104,63 @@ def split(X, y, frac=0.2, seed=0):
     return (X[tr], [y[i] for i in tr]), (X[te], [y[i] for i in te])
 
 
-def load_sequences(path: Path, min_len: int = 4):
-    """Sequencias por grupo: (HandHistory parcial, letra) de cada rajada.
+def split_bursts(X, y, bursts, frac=0.2, seed=0):
+    """Segura `frac` das RAJADAS de cada letra para teste.
 
-    O dataset antigo nao tem `groups`/`times` (so quadros soltos); sem
+    A divisao por janela vazaria: janelas da mesma rajada compartilham a
+    mesma trajetoria e ficam quase identicas, entao treino e teste teriam
+    duplicatas. A rajada inteira de uma letra fica de um lado so.
+
+    Devolve (treino, teste, indices) em que `indices` e o par de listas de
+    posicoes usadas em cada lado -- quem testa a funcao precisa poder
+    verificar o vazamento por rajada, nao so por janela.
+    """
+    rng = np.random.default_rng(seed)
+    letra = np.array(y)
+    grupo = np.array(bursts)
+    tr, te = [], []
+    for c in sorted(set(y)):
+        ids = np.flatnonzero(letra == c)
+        rajadas = np.unique(grupo[ids])
+        rng.shuffle(rajadas)
+        n = max(1, int(round(len(rajadas) * frac))) if len(rajadas) > 2 else 0
+        te_rajadas = set(rajadas[:n].tolist())
+        for i in ids:
+            (te if int(grupo[i]) in te_rajadas else tr).append(int(i))
+    return (X[tr], [y[i] for i in tr]), (X[te], [y[i] for i in te]), (tr, te)
+
+
+def _history(frames):
+    """HandHistory de uma lista (Hand, t), com motion() a cada push.
+
+    No app, `recognise` chama `history.vector()` a todo quadro e a
+    aceleracao usa a velocidade do quadro anterior (`_last_vel`). Aqui cada
+    push roda `motion()` tambem, para a janela ter o mesmo encadeamento.
+    """
+    hist = HandHistory()
+    for hand, t in frames:
+        hist.push(hand, t)
+        hist.motion()
+    return hist
+
+
+def burst_windows(frames, label, min_len: int = 4, max_len: int = WINDOW_MAX):
+    """Janelas suficientes de uma rajada: os ultimos `min_len`..`max_len` quadros.
+
+    Imita como o modelo temporal ve a mao no app: sempre a parte mais
+    recente da track (ate 30 quadros), mid-gesto ou fim-de-gesto. A rajada
+    inteira rende `min(len, max_len) - min_len + 1` janelas.
+    """
+    n = min(len(frames), max_len)
+    return [
+        (_history(frames[-k:]), label) for k in range(min_len, n + 1)
+    ]
+
+
+def load_windows(path: Path, min_len: int = 4):
+    """(janela, letra, id_da_rajada) por janela temporal; None sem grupos.
+
+    Dataset antigo nao tem `groups`/`times` (so quadros soltos); sem
     sequencia nao ha movimento para aprender, e o treino temporal sai de
     cena com um aviso -- o modelo estatico continua valendo.
     """
@@ -109,49 +174,57 @@ def load_sequences(path: Path, min_len: int = 4):
     groups = d["groups"].astype(np.int64)
     times = d["times"].astype(np.float64)
 
-    seqs: list = []
+    janelas: list = []
+    ids_rajada: list = []
     for g in np.unique(groups):
         ids = np.flatnonzero(groups == g)
         if len(ids) < min_len:
             continue
-        hist = HandHistory()
+        frames = []
         for i in ids:
             hand = Hand(
                 landmarks=lm[i], presence=float(presence[i]), handedness=float(handedness[i])
             )
-            v = hand_features(hand).vector()
-            if not np.any(v):  # mao degenerada no meio da rajada: pula
+            mao = hand_features(hand)
+            if float(presence[i]) < 0.5 or not np.any(mao.tips):
+                # mao ausente ou degenerada no meio da rajada (o vetor cheio
+                # nunca e zero por causa dos cos de orientacao; o `tips` e)
                 continue
-            hist.push(hand, float(times[i]))
-        if len(hist) >= min_len:
-            seqs.append((hist, labels[ids[0]]))
-    return seqs
+            frames.append((hand, float(times[i])))
+        let = labels[ids[0]]
+        for janela in burst_windows(frames, let, min_len):
+            janelas.append(janela)
+            ids_rajada.append(int(g))
+    return janelas, ids_rajada
 
 
-def train_motion(src: Path, out: Path, iters: int, lr: float) -> int:
+def train_motion(src: Path, out: Path, iters: int, lr: float, min_len: int = 4) -> int:
     """Modelo temporal: HandHistory.vector() (pose + movimento + trajetoria).
 
     Cobre as 6 letras dinamicas (H, J, K, X, Y, Z), que o modelo estatico nao
-    representa. O vetor temporal inclui a pose estatica tambem, mas quem
-    decide sobre as 20 estaticas segue sendo o modelo delas -- este aqui so
-    e consultado quando a mao esta se mexendo.
+    representa. Cada rajada do dataset rende varias janelas suficientes (ver
+    `burst_windows`), e a divisao treino/teste e por RAJADA (`split_bursts`).
     """
-    seqs = load_sequences(src)
-    if not seqs:
+    carregado = load_windows(src, min_len)
+    if not carregado:
         print(
             "sem sequencias no dataset: regrave com tools/collect_samples.py "
             "(cada rajada de uma letra forma um grupo)",
             file=sys.stderr,
         )
         return 1
+    janelas, ids_rajada = carregado
 
-    X = np.array([h.vector() for h, _ in seqs], np.float32)
-    y = [letra for _, letra in seqs]
-    print(f"{len(y)} sequencias, {len(set(y))} letras")
-    cont = {c: y.count(c) for c in sorted(set(y))}
-    print("por letra:", " ".join(f"{c}:{cont[c]}" for c in cont))
+    X = np.array([h.vector() for h, _ in janelas], np.float32)
+    y = [letra for _, letra in janelas]
+    n_rajadas = len(set(ids_rajada))
+    print(f"{len(y)} janelas de {n_rajadas} rajadas, {len(set(y))} letras")
+    cont = {}
+    for let, bid in zip(y, ids_rajada, strict=True):
+        cont.setdefault(let, set()).add(bid)
+    print("rajadas por letra:", " ".join(f"{c}:{len(v)}" for c, v in sorted(cont.items())))
 
-    (Xtr, ytr), (Xte, yte) = split(X, y)
+    (Xtr, ytr), (Xte, yte), _ = split_bursts(X, y, ids_rajada)
     classes = sorted(set(y))
     model = fit(Xtr, ytr, classes=classes, iters=iters, lr=lr)
     print("--- treino ---")
@@ -183,6 +256,13 @@ def main(argv=None):
         "do estatico: cobre H, J, K, X, Y, Z; salva em "
         "models/dactylology_motion_clf.npz",
     )
+    ap.add_argument(
+        "--min-janela",
+        type=int,
+        default=4,
+        help="quadros minimos por janela temporal (a menor rajada do dataset "
+        "tem de ter esse tamanho ou mais)",
+    )
     args = ap.parse_args(argv)
 
     src = Path(args.samples)
@@ -196,7 +276,7 @@ def main(argv=None):
             if args.out != "models/dactylology_clf.npz"
             else Path("models/dactylology_motion_clf.npz")
         )
-        return train_motion(src, out, args.iters, args.lr)
+        return train_motion(src, out, args.iters, args.lr, args.min_janela)
 
     drop = set() if args.keep_motion else DEFAULT_DROP
     X, y = load_features(src, drop)

@@ -97,6 +97,19 @@ elas, e precisa de sequencias no dataset (cada rajada de gravacao do
 python tools/train_classifier.py --motion
 ```
 
+O padrao e a coleta guiada, que vai girando as letras sozinhas: apos o
+ENTER, o app mostra a letra grande, rode uma contagem e grave uma rajada
+inteira (~1,2 s), repetindo ate voce digitar outra letra:
+
+```
+python tools/collect_samples.py --letras HJKXYZ --burst 36
+```
+
+Ao fim de cada rajada o app diagnostica a qualidade: se o deslocamento da
+mao ficou quase nulo, ele avisa para repetir com mais movimento. Rajadas
+muito curtas nao rendem janelas para o treino temporal -- o tamanho
+minimo e `--min-janela` (padrao 4 quadros).
+
 O detector de palma roda a cada `--palm-every` quadros (padrao 2) enquanto
 uma mao esta seguida, e a cada quadro quando nao ha mao -- o landmarker
 roda sempre.
