@@ -1,6 +1,6 @@
 [project]
 name = "libras-code"
-version = "0.2.0"
+version = "0.3.0"
 description = "Reconhecimento de datilologia Libras (A-Z) pela webcam"
 requires-python = ">=3.11"
 dependencies = [
@@ -9,6 +9,16 @@ dependencies = [
     "ai-edge-litert>=2.0",
     "pillow>=10.0",
 ]
+
+[project.scripts]
+libras = "libras.app:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["libras", "libras.core", "libras.signs", "libras.ui", "libras.data"]
 
 [tool.ruff]
 line-length = 100

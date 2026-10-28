@@ -11,6 +11,10 @@ __pycache__/
 # libras/core/models.py, que extrai os dois .tflite do .task
 models/
 
+# empacotamento (pip install .)
+build/
+*.egg-info/
+
 # videos gerados para teste
 *.mp4
 *.avi

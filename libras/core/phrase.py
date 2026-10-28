@@ -264,20 +264,27 @@ class PhraseBuilder:
 
         Um quadro assim tambem custa 1 de progresso em vez de zerar: o
         rastreador perde a mao por um frame e a letra nao pode reiniciar.
+
+        Quando ha letra aceita (`_locked`), o vazio se comporta como a troca
+        de letra no modo travado: so libera a repeticao depois de
+        `release_frames` quadros sem leitura. Soltar em um quadro so
+        (piscar do rastreador durante o cooldown) nao libera -- a pose
+        continuava na tela e a letra virava "AA" sem o usuario soltar a mao.
+        Alem do cooldown, so uma pausa de verdade libera a repeticao.
         """
         self._quiet += 1
-        if self._hold > 0:
+        if self._locked:
+            self._away += 1
+            if self._away >= self.release_frames:
+                self._locked = False
+                self._current = None
+        elif self._hold > 0:
             self._hold -= 1
             self._away += 1
         else:
-            self._locked = False
-            self._current = None
             self._tally = {}
             self._frames = 0
-            self._away = 0
-        # soltar a mao tambem libera a repeticao da mesma letra
-        if self._locked and self._current is not None and self._away >= self.release_frames:
-            self._locked = False
+            self._current = None
         if self._quiet >= self.space_after and self._text and self._text[-1] != " ":
             self._text.append(" ")
             self._quiet = 0

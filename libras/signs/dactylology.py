@@ -210,8 +210,7 @@ def recognise(
     # alfabeto em sequencia sair errado). A janela de 30 quadros acumulava o
     # deslocamento de TODAS as transicoes do ultimo segundo e parecia "em
     # movimento" sempre; o teste certo e o caminho dos ultimos quadros.
-    if history is not None and len(history) >= 4 \
-            and history.recent_path() > TRANSITION_PATH:
+    if history is not None and len(history) >= 4 and history.recent_path() > TRANSITION_PATH:
         return None
     if classifier is not None:
         guess = _recognise_model(f, history, classifier)
@@ -268,8 +267,7 @@ def _recognise_model(f: HandFeatures, history, classifier) -> LetterGuess | None
     mao parada: um H segurado tem de virar H, nao U.
     """
     rules = _recognise_rules(f, history)
-    if rules is not None and rules.letter in _MOTION_ONLY \
-            and rules.score >= 0.5:
+    if rules is not None and rules.letter in _MOTION_ONLY and rules.score >= 0.5:
         return rules
     guess = classifier.to_guess(f.vector())
     if not guess.candidates:

@@ -620,6 +620,7 @@ class Hud:
             ("B", "apagar o último caractere"),
             ("C", "limpar a frase"),
             ("ENTER", "salvar a frase no histórico"),
+            ("S", "falar a frase (tts local)"),
             ("H", "abrir o histórico"),
             ("T", "alternar tema claro/escuro"),
             ("?  /", "abrir esta ajuda"),

@@ -73,6 +73,28 @@ class TestPhraseBuilder(unittest.TestCase):
         feed(b, g("A"), 20)
         self.assertEqual(b.text, "A", f"repetiu durante o cooldown: {b.text!r}")
 
+    def test_flicker_during_cooldown_does_not_repeat(self):
+        """Um quadro perdido durante o cooldown nao libera a repeticao.
+
+        O rastreador pode perder a mao por um quadro com a pose ainda na
+        tela: liberar a repeticao nesse vaocina a letra duas vezes ("AA")
+        sem o usuario soltar a mao. Liberar exige uma pausa de verdade
+        (release_frames quadros), igual a troca de letra no modo travado.
+        """
+        b = PhraseBuilder(hold_frames=5, cooldown=8, space_after=12)
+        feed(b, g("A"), 6)
+        feed(b, None, 1)
+        feed(b, g("A"), 20)
+        self.assertEqual(b.text, "A", f"duplicou sem soltar a mao: {b.text!r}")
+
+    def test_real_release_allows_repeat(self):
+        """Soltar a mao de verdade (pausa longa) permite "AA"."""
+        b = PhraseBuilder(hold_frames=5, cooldown=2, space_after=30)
+        feed(b, g("A"), 6)
+        feed(b, None, b.release_frames)
+        feed(b, g("A"), 8)
+        self.assertEqual(b.text, "AA")
+
     def test_ambiguous_letters_are_not_accepted(self):
         """A/I/G tem a mesma pose. Aceitar uma delas produziria palavra
         errada; o certo e nao entrar nada e reportar a ambiguidade."""

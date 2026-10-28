@@ -13,6 +13,13 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+Ou, para ganhar o comando `libras` no PATH:
+
+```
+pip install .
+libras
+```
+
 Modelos (MediaPipe hand landmarker) sao baixados automaticamente em `models/`
 na primeira execucao. O `.task` e um zip: o app extrai os dois detectores
 (`hand_detector.tflite` e `hand_landmarks_detector.tflite`), e os dois sao
@@ -35,6 +42,7 @@ Controles na janela de video:
 | B       | apaga o ultimo caractere                  |
 | C       | limpa a frase                             |
 | ENTER   | salva a frase no historico (H abre)      |
+| S       | fala a frase (tts local, ver abaixo)      |
 | + / -   | sobe / desce o piso de confianca          |
 | [ / ]   | encolhe / amplia a margem de votos        |
 | T       | alterna o tema claro/escuro               |
@@ -55,6 +63,21 @@ Como e datilologia, uma letra precisa se **manter** na mesma pose por alguns
 quadros (`--hold`, padrao 5) para entrar na frase, e depois de aceita ha um
 `cooldown` para a mao poder sair e voltar. Uma pausa longa vira espaco entre
 palavras.
+
+## Sintese de voz (opcional)
+
+Se `espeak-ng` (ou `espeak`) estiver instalado no sistema, a tecla `S`
+fala a frase atual com voz em portugues, e `--tts` faz o app falar
+automaticamente cada frase salva com ENTER -- uteis para o lado ouvinte
+acompanhar sem olhar a tela:
+
+```
+sudo apt install espeak-ng          # Debian/Ubuntu
+python app.py --tts
+```
+
+Sem espeak instalado o app continua funcionando: TTS e um extra, nao uma
+dependencia.
 
 ## Modelos
 
