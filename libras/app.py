@@ -59,6 +59,40 @@ from .ui import Hud, HudState, get_theme
 
 WINDOW = "Libras -> Português"
 
+_SCREEN_CACHE: tuple[tuple[int, int] | None, bool] = (None, False)
+
+
+def _screen_size() -> tuple[int, int] | None:
+    """Resolucao do monitor, se o ambiente grafico deixar perguntar."""
+    global _SCREEN_CACHE
+    value, done = _SCREEN_CACHE
+    if done:
+        return value
+    try:
+        import tkinter
+
+        root = tkinter.Tk()
+        root.withdraw()
+        value = (int(root.winfo_screenwidth()), int(root.winfo_screenheight()))
+        root.destroy()
+    except Exception:
+        value = None
+    _SCREEN_CACHE = (value, True)
+    return value
+
+
+def _fit_window(w: int, h: int) -> tuple[int, int]:
+    """Clampa o tamanho da janela para caber no monitor."""
+    screen = _screen_size()
+    if screen is None:
+        return w, h
+    max_w = int(screen[0] * 0.9)
+    max_h = int(screen[1] * 0.9)
+    if w <= max_w and h <= max_h:
+        return w, h
+    f = min(max_w / w, max_h / h)
+    return int(w * f), int(h * f)
+
 # distancia maxima (em unidades de frame) entre o centro da mao e a track
 # anterior para continuarem sendo a mesma mao; mesmo limiar do _smooth
 TRACK_MATCH_DIST = 0.12
@@ -431,10 +465,13 @@ def main(argv=None):
                 else:
                     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
                     if args.width and args.height:
-                        cv2.resizeWindow(WINDOW, args.width, args.height)
+                        cv2.resizeWindow(WINDOW, *_fit_window(args.width, args.height))
                     else:
                         h, w = display.shape[:2]
-                        cv2.resizeWindow(WINDOW, int(w * 1.3), int(h * 1.3))
+                        cv2.resizeWindow(
+                            WINDOW,
+                            *_fit_window(int(w * 1.3), int(h * 1.3)),
+                        )
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (27, ord("q"), ord("Q")):
