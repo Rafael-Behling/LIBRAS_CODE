@@ -253,81 +253,67 @@ def _recognise_motion(history, motion_clf) -> LetterGuess | None:
     )
 
 
-# letras que o classificador estatico nao representa: so existem com trajetoria
-_MOTION_ONLY = DYNAMIC_LETTERS
+# Letras que o classificador estatico nao representa. Dentre as dinamicas,
+# J e Z nao tem pose estatica propria (so existem com trajetoria) e por isso
+# sempre ficam com as regras. H, K, X e Y tem a pose da irmao estatica
+# (H/K ~ U/V/N; X ~ S/E; Y ~ I) que o modelo aprendeu com as amostras do
+# proprio usuario -- as regras so valem para elas quando o modelo nao esta
+# lendo o irmao com confianca.
+_MOTION_ONLY = frozenset("JZ")
+
+# Poses irma conhecidas pelo modelo: leitura confiante do modelo nessas
+# classes desativa o atalho das regras para a letra dinamica. A familia de
+# H/K e o padrao de dedos (1,1,0,0) mais as de um dedo so (D/L), porque o
+# `_out` das regras confunde o medio semiestendido delas -- medido: N->K em
+# 62%, V->H em 41%, P->H em 28% e D->H em 3% das amostras; o modelo bruto
+# acerta todas em >= 96%.
+_SIBLINGS = {"H": "UVNPD", "K": "UVNPD", "X": "SET", "Y": "IG"}
+
+# Piso de confianca do modelo para mandar numa pose (score p25 das amostras
+# de N/V/P no dataset: 0.95+); abaixo disso as regras podem sobrepor.
+_MODEL_TRUST = 0.85
 
 
 def _recognise_model(f: HandFeatures, history, classifier) -> LetterGuess | None:
-    """Usa o classificador, deixando as poses de letra dinamica para as regras.
+    """Usa o classificador, deixando para as regras o que so elas veem.
 
     O modelo estatico nunca viu H, J, K, X, Y, Z (nao cabem num quadro so).
-    Quando a pose aponta para uma delas -- as regras sao quem reconhece a
-    geometria delas -- o chute do modelo seria a vizinha estatica errada
-    (H lido como U/V, X como S). Nesses casos as regras mandam, mesmo com a
-    mao parada: um H segurado tem de virar H, nao U.
+    J e Z nao tem pose estatica: as regras valem sempre. Para H, K, X e Y a
+    pose e igual a de um irmao estatico (U/V, N, S/E, I) e o modelo, treinado
+    com as amostras do usuario, le esse irmao melhor que os limiares das
+    regras -- o atalho para a dinamica so vence quando o modelo nao esta
+    lendo o irmao com confianca, e um H ainda sai H quando a mao nao
+    convence ao modelo.
     """
-    rules = _recognise_rules(f, history)
-    if rules is not None and rules.letter in _MOTION_ONLY and rules.score >= 0.5:
-        return rules
     guess = classifier.to_guess(f.vector())
     if not guess.candidates:
         return None
-    return _disambiguate(f, guess)
-
-
-# C e L sao as duas letras que o classificador mais troca em maos reais, porque
-# dependem de um dedo que muda com a pose: C vira F quando o indicador fecha, L
-# vira M quando os outros dedos relaxam. As duas trocas tem uma feature
-# geometrica forte por tras, entao aqui a geometria manda quando o modelo
-# contradiz o que a mao esta fazendo de fato.
-_INDEX_CURL_F = 0.45  # acima disso o indicador esta dobrado: e F, nao C
-_INDEX_CURL_L = 0.35  # L tem o indicador estendido; M nao
-_PINKY_CURL_L = 0.45  # L tem o mindinho dobrado; M tambem, mas junto ao resto
-
-
-def _disambiguate(f: HandFeatures, guess: LetterGuess) -> LetterGuess:
-    """Corrige trocas do classificador que a geometria desmente.
-
-    So age nas duas confusoes medidas (C<->F e L<->M) e so quando o modelo
-    votou numa delas; fora disso devolve a leitura como veio.
-    """
-    letra = guess.letter
-    idx = float(f.curl[1])
-    outros = f.curl[2:]
-
-    if letra == "F" and idx < _INDEX_CURL_F and float(outros.mean()) < 0.4:
-        # indicador reto com os outros abertos: e a pose de C, nao F
-        return LetterGuess(
-            letter="C", score=guess.score, candidates=_swap(guess.candidates, "F", "C")
-        )
-    if letra == "C" and idx >= _INDEX_CURL_F:
-        # indicador fechado: a pose virou F
-        return LetterGuess(
-            letter="F", score=guess.score, candidates=_swap(guess.candidates, "C", "F")
-        )
-    if letra == "M" and idx < _INDEX_CURL_L and float(f.curl[4]) < _PINKY_CURL_L:
-        # indicador estendido: e L (o M dobra o indicador junto ao punho)
-        return LetterGuess(
-            letter="L", score=guess.score, candidates=_swap(guess.candidates, "M", "L")
-        )
-    if letra == "L" and idx >= _INDEX_CURL_L and float(f.curl[4]) >= _PINKY_CURL_L:
-        # indicador dobrado e mindinho fechado: e M
-        return LetterGuess(
-            letter="M", score=guess.score, candidates=_swap(guess.candidates, "L", "M")
-        )
+    rules = _recognise_rules(f, history)
+    if rules is None or rules.score < 0.5 or rules.letter not in DYNAMIC_LETTERS:
+        return guess
+    if rules.letter in _MOTION_ONLY:
+        return rules
+    familia = _SIBLINGS.get(rules.letter, "")
+    if not familia or guess.letter not in familia or guess.score < _MODEL_TRUST:
+        return rules
     return guess
 
 
-def _swap(candidates: list, velho: str, novo: str) -> list:
-    """Troca `velho` por `novo` na lista de candidatos, sem duplicar."""
-    out = []
-    for c in candidates:
-        c2 = novo if c == velho else c
-        if c2 not in out:
-            out.append(c2)
-    if novo not in out:
-        out.insert(0, novo)
-    return out
+# As correcoes geometricas C<->F e L<->M (antes em `_disambiguate`, com os
+# limiares _INDEX_CURL_F/_L e _PINKY_CURL_L) sairam de cena: valores medidos
+# em data/samples.npz mostram que o modelo bruto, treinado com as proprias
+# amostras do usuario, erra menos que elas (modelo x corretor):
+#
+#   | letra | modelo | com corretor |
+#   | C     |  96.2% |       95.5%  |
+#   | F     | 100.0% |       99.4%  |
+#   | L     |  87.0% |       29.0%  | <- a troca L->M isolava 40 leituras certas
+#   | M     | 100.0% |       95.0%  |
+#
+# A diferenca vem da forma do polegar e da dobradilha por usuario: os
+# limiares fixos descrevem uma mao, o classificador aprende a do usuario.
+# Pose no limite entre letras e coisa do `PhraseBuilder` (votacao temporal),
+# nao de um corretor de quadro so.
 
 
 def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:

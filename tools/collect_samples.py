@@ -73,19 +73,29 @@ def load_dataset(path: Path):
     """Le um .npz anterior, se existir; senao devolve arrays vazios.
 
     `groups` e `times` sao opcionais: datasets antigos nao os tem, e o treino
-    temporal simplesmente nao roda sobre eles.
+    temporal simplesmente nao roda sobre eles. Para nao vazaram treino, um
+    dataset sem grupos recebe UM GRUPO POR QUADRO: quadros soltos nunca
+    formam janela temporal (grupo menor que `min_len`) e nao colidem com os
+    grupos das rajadas novas.
     """
     if path.exists():
         d = np.load(path, allow_pickle=False)
-        groups = d["groups"] if "groups" in d else np.zeros(len(d["labels"]), np.int32)
-        times = d["times"] if "times" in d else np.zeros(len(d["labels"]), np.float64)
+        if "groups" in d:
+            groups = d["groups"].astype(np.int32)
+        else:
+            groups = np.arange(len(d["labels"]), dtype=np.int32)
+        times = (
+            d["times"].astype(np.float64)
+            if "times" in d
+            else np.zeros(len(d["labels"]), np.float64)
+        )
         return (
             d["landmarks"],
             d["labels"],
             d["presence"],
             d["handedness"],
-            groups.astype(np.int32),
-            times.astype(np.float64),
+            groups,
+            times,
         )
     return (
         np.zeros((0, 21, 3), np.float32),
