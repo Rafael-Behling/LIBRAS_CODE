@@ -1,12 +1,14 @@
-"""HUD de linha sobre o video, no estilo sci-fi discreto.
+"""HUD de vidro sobre o video, no estilo moderno limpo.
 
-O desenho e quase todo contorno: brackets nos cantos, um rotulo tecnico em
-caixa alta, a frase grande em monoespacada e um badge com a letra em leitura
-mais um anel de progresso. Nada de paineis preenchidos; onde o texto precisa
-de contraste entra so um veu escuro em degradê, que some nas bordas.
+O desenho usa paineis de vidro arredondados (cantos suaves, contorno de 1
+px, veu semitransparente), chips de status com um ponto pulsante e uma
+barra inferior unificada: o chip da letra em leitura, a frase grande e um
+medidor de confianca na rotacao temporal. Sem brackets sci-fi: o que
+encosta na tela sao superficies com cantos, nao contornos abertos.
 
-Tudo e desenhado direto no frame (BGR, uint8). Este projeto escreve os
-comentarios sem acentos, como no resto do codigo.
+Tudo e desenhado direto no frame (BGR, uint8). Os paineis arredondados
+saem de tiles RGBA montados com Pillow (a mesma infraestrutura do texto).
+Este projeto escreve os comentarios sem acentos, como no resto do codigo.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import numpy as np
 
 from .theme import DARK, Theme, font_size, toggle
 
-MARGIN = 34
+MARGIN = 26
 FONT_ROLES = ("mono", "mono_medium", "label", "label_light", "sans_bold")
 
 # ligacoes do esqueleto: do pulso aos MCPs e cada cadeia de dedo
@@ -66,23 +68,8 @@ def _ease_out(t: float) -> float:
 
 
 def _mix(a, b, t: float):
+    """Interpola duas cores RGB (para destaques que pulsam)."""
     return tuple(int(round(x * (1.0 - t) + y * t)) for x, y in zip(a, b, strict=False))
-
-
-def _blend(frame, x0, y0, x1, y1, color, alpha: float) -> None:
-    """Mistura uma cor solida sobre um retangulo do frame (em BGR)."""
-    if alpha <= 0:
-        return
-    h, w = frame.shape[:2]
-    x0, y0 = max(0, int(x0)), max(0, int(y0))
-    x1, y1 = min(w, int(x1)), min(h, int(y1))
-    if x1 <= x0 or y1 <= y0:
-        return
-    region = frame[y0:y1, x0:x1].astype(np.float32)
-    a = min(1.0, alpha)
-    region *= 1.0 - a
-    region += np.asarray(color, np.float32)[None, None, :] * a
-    frame[y0:y1, x0:x1] = region.astype(np.uint8)
 
 
 # --- estado -----------------------------------------------------------------
@@ -156,9 +143,8 @@ class Hud:
 
         h, w = frame.shape[:2]
         self._skeleton(frame, state.hands)
-        self._frame_marks(frame, w, h, state)
-        self._phrase(frame, w, h, state)
-        self._reading_badge(frame, w, h, state)
+        self._topbar(frame, w, h, state)
+        self._bottombar(frame, w, h, state)
         if not state.hands and not state.overlay:
             self._idle(frame, w, h)
         self._overlay(frame, w, h, state)
@@ -285,20 +271,6 @@ class Hud:
 
     # --- primitivas de desenho ----------------------------------------------
 
-    def _vgrad(self, frame, x0, y0, x1, y1, top: float, bottom: float, color) -> None:
-        """Veu vertical: opacidade cai de `top` para `bottom` (ligado, suave)."""
-        h, w = frame.shape[:2]
-        x0, y0 = max(0, int(x0)), max(0, int(y0))
-        x1, y1 = min(w, int(x1)), min(h, int(y1))
-        if x1 <= x0 or y1 <= y0 or max(top, bottom) <= 0:
-            return
-        rows = y1 - y0
-        a = np.linspace(top, bottom, rows, dtype=np.float32)[:, None, None]
-        region = frame[y0:y1, x0:x1].astype(np.float32)
-        region *= 1.0 - a
-        region += np.asarray(color, np.float32)[None, None, :] * a
-        frame[y0:y1, x0:x1] = region.astype(np.uint8)
-
     def _glow(self, frame, cx: float, cy: float, radius: float, color, strength: float) -> None:
         """Halo radial aditivo, em baixa resolucao (e so uma mancha suave)."""
         if strength <= 0 or radius <= 1:
@@ -322,38 +294,60 @@ class Hud:
         out = cv2.resize(region, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
         frame[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)
 
-    def _ring(
+    def _rrect(
         self,
         frame,
-        cx: float,
-        cy: float,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
         radius: float,
-        thickness: float,
-        frac: float,
-        color,
-        alpha: float = 1.0,
-    ) -> None:
-        """Arco de progresso, do topo no sentido horario."""
-        if frac <= 0:
-            return
-        frac = min(1.0, frac)
-        fh, fw = frame.shape[:2]
-        pad = thickness + 3
-        x0, y0 = max(0, int(cx - radius - pad)), max(0, int(cy - radius - pad))
-        x1 = min(fw, int(cx + radius + pad) + 1)
-        y1 = min(fh, int(cy + radius + pad) + 1)
-        if x1 <= x0 or y1 <= y0:
-            return
-        yy, xx = np.mgrid[y0:y1, x0:x1]
-        dist = np.hypot(xx - cx, yy - cy)
-        band = np.abs(dist - radius) <= thickness
-        ang = (np.degrees(np.arctan2(xx - cx, -(yy - cy))) + 360.0) % 360.0
-        within = ang <= frac * 360.0
-        m = (band * within * alpha)[:, :, None]
-        region = frame[y0:y1, x0:x1].astype(np.float32)
-        region *= 1.0 - m
-        region += np.asarray(self.theme.bgr(color), np.float32)[None, None, :] * m
-        frame[y0:y1, x0:x1] = region.astype(np.uint8)
+        fill=None,
+        fill_alpha: float = 0.0,
+        outline=None,
+        outline_alpha: float = 0.0,
+        outline_width: int = 1,
+    ) -> tuple:
+        """Retangulo arredondado em tile RGBA: vidro com canto suave.
+
+        Devolve o rect (x, y, w, h) para quem precise posicionar conteudo
+        dentro; o desenho em si fica num tile que entra pelo `_paste`.
+        """
+        ix, iy, iw, ih = int(round(x)), int(round(y)), int(round(w)), int(round(h))
+        if iw <= 0 or ih <= 0:
+            return (ix, iy, iw, ih)
+        rr = max(0, min(int(round(radius)), iw // 2, ih // 2))
+        from PIL import Image, ImageDraw
+
+        tile = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
+        d = ImageDraw.Draw(tile)
+        box = (0, 0, iw - 1, ih - 1)
+        if fill is not None and fill_alpha > 0:
+            d.rounded_rectangle(box, rr, fill=(*self.theme.rgb(fill), int(255 * fill_alpha)))
+        if outline is not None and outline_alpha > 0:
+            ow = max(1, int(outline_width))
+            inner = (ow // 2, ow // 2, iw - 1 - ow // 2, ih - 1 - ow // 2)
+            d.rounded_rectangle(
+                inner,
+                max(0, rr - ow // 2),
+                outline=(*self.theme.rgb(outline), int(255 * outline_alpha)),
+                width=ow,
+            )
+        self._paste(frame, tile, ix, iy)
+        return (ix, iy, iw, ih)
+
+    def _dot(self, frame, cx: float, cy: float, radius: float, color, alpha: float = 1.0) -> None:
+        """Ponto solido com halo, para chips de status."""
+        cv2.circle(
+            frame,
+            (int(round(cx)), int(round(cy))),
+            max(1, int(round(radius))),
+            self.theme.bgr(color),
+            -1,
+            lineType=cv2.LINE_AA,
+        )
+        if alpha > 0.2:
+            self._glow(frame, cx, cy, radius * 2.4, color, self.theme.glow * alpha * 0.5)
 
     def _brackets(
         self, frame, x0, y0, x1, y1, size: float, color, alpha: float, thickness: int = 1
@@ -438,155 +432,234 @@ class Hud:
                 frame, bx[0], bx[1], bx[2], bx[3], 18, th.primary, self.theme.line_alpha * 0.9
             )
 
-    # --- marcas de moldura ---------------------------------------------------
+    # --- barra superior ------------------------------------------------------
 
-    def _frame_marks(self, frame, w: int, h: int, state: HudState) -> None:
-        """Brackets da area util + rotulos tecnicos nos cantos."""
+    def _topbar(self, frame, w: int, h: int, state: HudState) -> None:
+        """Barra de vidro no topo: marca a esquerda, status a direita."""
         sc = _scale(w)
-        m = int(MARGIN * sc)
         fonts = self._fonts(w)
         th = self.theme
+        m = int(MARGIN * sc)
 
-        self._brackets(frame, m, m, w - m, h - m, 26 * sc, th.border, th.line_alpha * 0.55, 1)
-
-        self._text(frame, m + 14 * sc, m + 8 * sc, "LIBRAS", fonts["mark"], th.text, tracking=4.0)
-        self._text(
-            frame, m + 14 * sc, m + 42 * sc, "→ PORTUGUÊS", fonts["tiny"], th.primary, tracking=3.0
+        # marca: ponto pulsante + nome, em um chip de vidro
+        pulse = 0.5 + 0.5 * math.sin(self._t * 2.0)
+        level = round(pulse * 8) / 8.0
+        brand = "LIBRAS → PORTUGUÊS"
+        brand_w = self._text_w(fonts["mark"], brand, 2.0) + 50 * sc
+        self._rrect(
+            frame,
+            m,
+            m,
+            brand_w,
+            40 * sc,
+            20 * sc,
+            fill=th.bg,
+            fill_alpha=th.glass_alpha * 0.7,
+            outline=th.border,
+            outline_alpha=th.border_alpha,
         )
+        self._dot(frame, m + 22 * sc, m + 24 * sc, 4.5 * sc, th.primary, alpha=0.4 + 0.6 * level)
+        self._text(frame, m + 36 * sc, m + 12 * sc, brand, fonts["mark"], th.text, tracking=2.0)
 
+        # status: ponto verde se reconhecendo, ciano se aguardando
         n = len(state.hands)
         status = "RECONHECENDO" if n else "AGUARDANDO"
         col = th.success if n else th.accent
+        label = status if w < 900 else f"{status}  ·  {state.fps:4.1f} FPS"
+        pill_w = self._text_w(fonts["tiny"], label, 2.0) + 30 * sc + 44 * sc
+        px = w - m - pill_w
+        self._rrect(
+            frame,
+            px,
+            m,
+            pill_w,
+            40 * sc,
+            20 * sc,
+            fill=th.bg,
+            fill_alpha=th.glass_alpha * 0.7,
+            outline=th.border,
+            outline_alpha=th.border_alpha,
+        )
+        self._dot(frame, px + 16 * sc, m + 24 * sc, 4.0 * sc, col, alpha=0.9)
         self._text(
             frame,
-            w - m - 14 * sc,
-            m + 8 * sc,
-            status,
+            px + 28 * sc,
+            m + 12 * sc,
+            label,
             fonts["tiny"],
-            col,
-            align="right",
-            tracking=2.4,
+            th.text_dim,
+            tracking=1.6,
         )
-        if w >= 700:
-            self._text(
-                frame,
-                w - m - 14 * sc,
-                m + 30 * sc,
-                f"{state.fps:4.1f} FPS",
-                fonts["tiny"],
-                th.text_faint,
-                align="right",
-                tracking=1.4,
-            )
 
-    # --- frase ---------------------------------------------------------------
+    # --- barra inferior ------------------------------------------------------
 
-    def _phrase(self, frame, w: int, h: int, state: HudState) -> None:
-        """Frase grande, com um veu em degradê por tras para dar contraste."""
+    def _bottombar(self, frame, w: int, h: int, state: HudState) -> None:
+        """Painel de vidro embaixo: chip da letra, frase e confianca.
+
+        Uma so superficie organizada em tres colunas: o chip mostra a letra
+        em leitura com a barra de permanencia na borda inferior; o centro
+        tem a frase com o caret; a direita, um medidor da confianca da
+        votacao. Sobre o video, e um veu arredondado que da contraste em
+        qualquer fundo.
+        """
         phrase = state.phrase
         text = (getattr(phrase, "text", "") or "") if phrase else ""
         current = getattr(phrase, "current", None) if phrase else None
+        confidence = float(getattr(phrase, "confidence", 0.0) or 0.0)
         sc = _scale(w)
         fonts = self._fonts(w)
         th = self.theme
-
-        shown = text + (current or "")
         m = int(MARGIN * sc)
-        x = m + 96 * sc
-        base = h - m - 24 * sc
-        max_w = max(60.0, (w - m - 14 * sc) - x)
 
+        bar_h = 96 * sc
+        x0, y0, bw, bh = self._rrect(
+            frame,
+            m,
+            h - m - bar_h,
+            w - 2 * m,
+            bar_h,
+            24 * sc,
+            fill=th.bg,
+            fill_alpha=th.glass_alpha,
+            outline=th.border,
+            outline_alpha=th.border_alpha,
+        )
+        del bh
+
+        # --- coluna 1: chip da letra ---
+        # 64*scale de chip + 4 de folga + 5 de barra de permanencia cabem na
+        # altura da barra com respiro em cima e embaixo
+        chip = 64 * sc
+        ccy = y0 + 10 * sc + chip / 2
+        ccx = x0 + 12 * sc + chip / 2
+        anim = _ease_out((self._t - self._letter_at) / 0.25)
+        self._rrect(
+            frame,
+            ccx - chip / 2,
+            ccy - chip / 2,
+            chip,
+            chip,
+            18 * sc,
+            fill=th.surface,
+            fill_alpha=0.9,
+            outline=th.primary if current else th.border,
+            outline_alpha=(0.85 * (0.5 + 0.5 * anim)) if current else th.border_alpha,
+            outline_width=2 if current else 1,
+        )
+        lf = fonts["letter"]
+        asc, desc = lf.getmetrics()
+        ly = ccy - chip / 2 + (chip - (asc + desc)) / 2
+        if current:
+            self._text(frame, ccx, ly, current, lf, th.text, align="center")
+        else:
+            self._text(frame, ccx, ly, "-", lf, th.text_faint, align="center")
+        frac = 0.0
+        if state.hold_total > 0:
+            frac = max(0.0, min(1.0, state.hold_progress / state.hold_total))
+        pill_y = ccy + chip / 2 + 5 * sc
+        self._rrect(
+            frame, ccx - chip / 2, pill_y, chip, 5 * sc, 2.5 * sc, fill=th.border, fill_alpha=0.5
+        )
+        if frac > 0:
+            self._rrect(
+                frame,
+                ccx - chip / 2,
+                pill_y,
+                chip * frac,
+                5 * sc,
+                2.5 * sc,
+                fill=th.primary,
+                fill_alpha=0.95,
+            )
+
+        # --- coluna 2: frase ---
+        sx = x0 + 24 * sc + chip
+        mx = x0 + bw - 16 * sc - 170 * sc
+        max_w = mx - sx
+        shown = text + (current or "")
         size = self._fit_size(shown, max_w, int(40 * sc), int(24 * sc))
         f = fonts["phrase"] if abs(size - fonts["phrase"].size) < 1 else self._font("mono", size)
-
-        self._text(frame, x, base - 46 * sc, "FRASE", fonts["tiny"], th.text_faint, tracking=3.0)
-        self._vgrad(
-            frame,
-            x - 16 * sc,
-            base - 20 * sc,
-            w - m,
-            base + 40 * sc,
-            0.0,
-            th.glass_alpha,
-            th.glass_tint,
-        )
+        ascent = f.getmetrics()[0]
+        base = y0 + bar_h / 2 - ascent / 2 + 4 * sc
         if shown.strip():
-            self._text(frame, x, base, shown, f, th.text)
+            self._text(frame, sx, base, text, f, th.text)
             if current:
                 cw = self._text_w(f, text)
-                self._text(frame, x + cw, base, current, f, th.primary)
-                caret = x + cw + self._text_w(f, current) + 3 * sc
+                self._text(frame, sx + cw, base, current, f, th.primary)
+                caret = sx + cw + self._text_w(f, current) + 3 * sc
                 blink = 0.5 + 0.5 * math.sin(self._t * 3.2)
                 level = round(blink * 12) / 12.0
                 self._text(frame, caret, base, "▌", f, th.primary, alpha=int(90 + 165 * level))
         else:
-            self._text(frame, x, base, "mostre uma letra à câmera", fonts["body"], th.text_faint)
+            self._text(frame, sx, base, "mostre uma letra à câmera", fonts["body"], th.text_faint)
 
-        self._vline(frame, x - 16 * sc, base - 6 * sc, base + 40 * sc, th.primary, th.line_alpha)
+        # --- coluna 3: confianca ---
+        self._meter(frame, x0 + bw - 12 * sc - 170 * sc, y0, bar_h, w, confidence, bool(current))
 
-    # --- badge da letra em leitura ------------------------------------------
+    def _meter(
+        self, frame, x: float, y: float, bar_h: float, w: int, confidence: float, live: bool
+    ) -> None:
+        """Confianca da votacao: rotulo + trilha arredondada + preenchimento.
 
-    def _reading_badge(self, frame, w: int, h: int, state: HudState) -> None:
-        phrase = state.phrase
-        current = getattr(phrase, "current", None) if phrase else None
+        O rotulo quantiza em passos de 5%: sem isso o texto mudaria por
+        quadro e o cache de tiles nunca acertaria.
+        """
         sc = _scale(w)
         fonts = self._fonts(w)
         th = self.theme
+        track_w = 150 * sc
 
-        m = int(MARGIN * sc)
-        cx = m + 40 * sc
-        cy = h - m - 56 * sc
-        base_r = 30 * sc
-
-        anim = _ease_out((self._t - self._letter_at) / 0.22)
-        r = base_r * (0.90 + 0.10 * anim)
-        self._glow(frame, cx, cy, r + 22 * sc, th.primary, self.theme.glow * (0.6 + 0.4 * anim))
-
-        cv2.circle(
-            frame, (int(cx), int(cy)), int(r), self.theme.bgr(th.border), 1, lineType=cv2.LINE_AA
+        pct = 0 if not live else int(round(confidence * 20)) * 5
+        label = f"{pct}%"
+        col = (
+            th.success if confidence >= 0.75 else (th.primary if confidence >= 0.45 else th.accent)
         )
-        frac = 0.0
-        if state.hold_total > 0:
-            frac = max(0.0, min(1.0, state.hold_progress / state.hold_total))
-        if frac > 0:
-            self._ring(frame, cx, cy, r + 7 * sc, max(2.0, 2.6 * sc), frac, th.primary, 0.95)
-
-        if current:
-            self._text(frame, cx, cy, current, fonts["letter"], th.text, align="center")
-        else:
-            self._text(frame, cx, cy, "-", fonts["letter"], th.text_faint, align="center")
-
-        label = "LEITURA" if current else "SEM LETRA"
         self._text(
-            frame,
-            cx,
-            cy + r + 14 * sc,
-            label,
-            fonts["tiny"],
-            th.text_faint,
-            align="center",
-            tracking=2.0,
+            frame, x, y + bar_h * 0.24, "CONFIANÇA", fonts["tiny"], th.text_faint, tracking=2.0
         )
+        self._text(frame, x, y + bar_h * 0.52, label, fonts["mark"], th.text)
+        track_y = y + bar_h * 0.86
+        self._rrect(frame, x, track_y, track_w, 6 * sc, 3 * sc, fill=th.border, fill_alpha=0.45)
+        if live and confidence > 0:
+            self._rrect(
+                frame,
+                x,
+                track_y,
+                track_w * confidence,
+                6 * sc,
+                3 * sc,
+                fill=col,
+                fill_alpha=0.95,
+            )
 
     # --- estado ocioso -------------------------------------------------------
 
     def _idle(self, frame, w: int, h: int) -> None:
-        """Dica discreta quando nao ha mao nem overlay."""
+        """Estado vazio: reticula pulsante no centro + instrucao."""
+        sc = _scale(w)
         fonts = self._fonts(w)
         th = self.theme
         pulse = 0.5 + 0.5 * math.sin(self._t * 1.6)
         # quantiza a pulsacao: sem isso a cor muda a cada quadro e o cache de
         # texto nunca acerta (rasterizar fonte por quadro e caro)
-        level = round(pulse * 12) / 12.0
+        level = round(pulse * 8) / 8.0
+
+        cx, cy = w / 2, h * 0.42
+        self._glow(frame, cx, cy, 46 * sc, th.primary, self.theme.glow * (0.4 + 0.6 * level))
+        self._dot(frame, cx, cy, 7 * sc, th.primary, alpha=0.5 + 0.5 * level)
+        r = 30 * sc
+        cv2.circle(
+            frame, (int(cx), int(cy)), int(r), self.theme.bgr(th.primary), 1, lineType=cv2.LINE_AA
+        )
         self._text(
             frame,
-            w / 2,
-            h * 0.16,
+            cx,
+            cy + r + 22 * sc,
             "POSICIONE A MÃO NA CÂMERA",
             fonts["body"],
-            _mix(th.text_faint, th.primary, 0.5 * level),
+            _mix(th.text_faint, th.text, 0.6 * level),
             align="center",
-            tracking=4.0,
+            tracking=3.0,
         )
 
     # --- overlays ------------------------------------------------------------
@@ -596,19 +669,31 @@ class Hud:
             return
         sc = _scale(w)
         m = int(MARGIN * sc)
-        panel = (m + 40 * sc, m + 70 * sc, w - 2 * m - 80 * sc, h - 2 * m - 140 * sc)
-        self._panel_bg(frame, panel, 0.90)
+        # o painel termina um respiro acima da barra inferior, para nunca
+        # encostar nela (lamina sobre lamina fica sujo)
+        bottom = h - m - 96 * sc - 12 * sc
+        panel = (m + 40 * sc, m + 64 * sc, w - 2 * m - 80 * sc, bottom - (m + 64 * sc))
+        self._panel_bg(frame, panel, w)
         if state.overlay == "help":
             self._help(frame, panel, w)
         elif state.overlay == "history":
             self._history(frame, panel, w, state.history)
 
-    def _panel_bg(self, frame, rect, darkness: float) -> None:
-        """Veu solido + brackets: um painel sem superficie pintada."""
+    def _panel_bg(self, frame, rect, w: int) -> None:
+        """Painel de vidro arredondado: veu solido + contorno suave."""
         x, y, cw, ch = [int(v) for v in rect]
-        th = self.theme
-        _blend(frame, x, y, x + cw, y + ch, th.bgr(th.bg), darkness)
-        self._brackets(frame, x, y, x + cw, y + ch, 22 * _scale(cw), th.border, th.line_alpha, 1)
+        self._rrect(
+            frame,
+            x,
+            y,
+            cw,
+            ch,
+            min(90, 20 * _scale(cw)),
+            fill=self.theme.bg,
+            fill_alpha=0.90,
+            outline=self.theme.border,
+            outline_alpha=self.theme.border_alpha,
+        )
 
     def _help(self, frame, rect, w: int) -> None:
         x, y, cw, ch = [int(v) for v in rect]
@@ -653,38 +738,68 @@ class Hud:
         sc = _scale(w)
         fonts = self._fonts(w)
         th = self.theme
-        self._text(frame, x + 26 * sc, y + 22 * sc, "HISTÓRICO", fonts["h2"], th.text, tracking=3.0)
+        self._text(frame, x + 26 * sc, y + 24 * sc, "HISTÓRICO", fonts["h2"], th.text, tracking=3.0)
         self._hline(
-            frame, x + 26 * sc, y + 58 * sc, x + cw - 26 * sc, th.border, th.line_alpha * 0.6
+            frame, x + 26 * sc, y + 60 * sc, x + cw - 26 * sc, th.border, th.line_alpha * 0.6
         )
         if not items:
             self._text(
-                frame, x + 26 * sc, y + 80 * sc, "nenhuma frase salva", fonts["body"], th.text_faint
+                frame, x + 26 * sc, y + 84 * sc, "nenhuma frase salva", fonts["body"], th.text_faint
             )
             return
-        row_y = y + 80 * sc
-        step = min(34 * sc, max(18.0, (ch - 100 * sc) / max(1, len(items))))
+        row_y = y + 84 * sc
+        step = min(40 * sc, max(20.0, (ch - 110 * sc) / max(1, len(items))))
         for i, item in enumerate(items[-10:]):
             ry = row_y + i * step
-            self._text(
-                frame, x + 26 * sc, ry, f"{i + 1:02d}", fonts["key"], th.primary, tracking=1.0
+            num = f"{i + 1:02d}"
+            pill = self._text_w(fonts["key"], num) + 18 * sc
+            self._rrect(
+                frame,
+                x + 26 * sc,
+                ry - 8 * sc,
+                pill,
+                24 * sc,
+                12 * sc,
+                fill=th.surface,
+                fill_alpha=0.9,
+                outline=th.border,
+                outline_alpha=th.border_alpha,
             )
-            self._text(frame, x + 70 * sc, ry, item, fonts["phrase"], th.text)
+            self._text(
+                frame,
+                x + 26 * sc + pill / 2,
+                ry - 4 * sc,
+                num,
+                fonts["key"],
+                th.primary,
+                align="center",
+                tracking=1.0,
+            )
+            self._text(frame, x + 26 * sc + pill + 18 * sc, ry, item, fonts["phrase"], th.text)
 
     def _keycap(self, frame, x, y, w, h, text: str) -> None:
+        """Tecla em um chip arredondado, estilo teclado moderno."""
         x, y, w, h = int(x), int(y), int(w), int(h)
         th = self.theme
-        cv2.rectangle(frame, (x, y), (x + w, y + h), self.theme.bgr(th.surface), -1)
-        cv2.rectangle(
-            frame, (x, y), (x + w, y + h), self.theme.bgr(th.border), 1, lineType=cv2.LINE_AA
+        self._rrect(
+            frame,
+            x,
+            y,
+            w,
+            h,
+            min(24, h / 2),
+            fill=th.surface,
+            fill_alpha=0.92,
+            outline=th.border,
+            outline_alpha=th.border_alpha,
         )
-        f = self._font("mono_medium", h * 0.62)
-        self._text(frame, x + w / 2, y + h * 0.20, text, f, th.text_dim, align="center")
+        f = self._font("mono_medium", h * 0.58)
+        self._text(frame, x + w / 2, y + h * 0.18, text, f, th.text_dim, align="center")
 
     # --- rodape --------------------------------------------------------------
 
     def _toast_pill(self, frame, w: int, h: int) -> None:
-        """Aviso rapido no centro do rodape."""
+        """Aviso rapido: pill arredondada no centro do rodape."""
         if not self._toast:
             return
         age = self._t - self._toast_at
@@ -696,21 +811,31 @@ class Hud:
         th = self.theme
         text = self._toast
         fw = self._text_w(fonts["body"], text)
-        pw = fw + 44 * sc
-        ph = 34 * sc
+        pw = fw + 52 * sc
+        ph = 36 * sc
         x = (w - pw) / 2
-        y = h - int(MARGIN * sc) - ph - 8 * sc
-        _blend(frame, x, y, x + pw, y + ph, th.bgr(th.surface), 0.88 * alpha)
-        self._brackets(frame, x, y, x + pw, y + ph, 10 * sc, th.primary, th.line_alpha * alpha)
+        y = h - int(MARGIN * sc) - 96 * sc - 12 * sc
+        self._rrect(
+            frame,
+            x,
+            y,
+            pw,
+            ph,
+            ph / 2,
+            fill=th.surface,
+            fill_alpha=0.94 * alpha,
+            outline=th.primary,
+            outline_alpha=0.35 * alpha,
+        )
+        self._dot(frame, x + 18 * sc, y + ph / 2, 3.5 * sc, th.primary, alpha=alpha)
         self._text(
             frame,
-            w / 2,
+            x + 30 * sc,
             y + (ph - 16 * sc) / 2,
             text,
             fonts["body"],
             th.text,
             alpha=int(255 * alpha),
-            align="center",
         )
 
     # --- linha ---------------------------------------------------------------
@@ -726,15 +851,3 @@ class Hud:
         region *= 1.0 - alpha
         region += col[None, None, :] * alpha
         frame[y : y + 1, x0:x1] = region.astype(np.uint8)
-
-    def _vline(self, frame, x, y0, y1, color, alpha: float) -> None:
-        """Linha vertical de 1 px, misturada com o fundo."""
-        x = int(max(0, min(frame.shape[1] - 1, x)))
-        y0, y1 = int(max(0, y0)), int(min(frame.shape[0], y1))
-        if y1 <= y0:
-            return
-        col = np.asarray(self.theme.bgr(color), np.float32)
-        region = frame[y0:y1, x : x + 1].astype(np.float32)
-        region *= 1.0 - alpha
-        region += col[None, None, :] * alpha
-        frame[y0:y1, x : x + 1] = region.astype(np.uint8)
