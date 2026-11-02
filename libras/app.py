@@ -51,7 +51,7 @@ import cv2
 import numpy as np
 
 from .core.features import HandHistory
-from .core.hand_tracker import Hand, HandTracker
+from .core.hand_tracker import TRACK_MATCH_DIST, Hand, HandTracker
 from .core.phrase import PhraseBuilder
 from .signs.classifier import LetterClassifier
 from .signs.dactylology import LetterGuess, recognise
@@ -93,13 +93,22 @@ def _fit_window(w: int, h: int) -> tuple[int, int]:
     f = min(max_w / w, max_h / h)
     return int(w * f), int(h * f)
 
-# distancia maxima (em unidades de frame) entre o centro da mao e a track
-# anterior para continuarem sendo a mesma mao; mesmo limiar do _smooth
-TRACK_MATCH_DIST = 0.12
-
 MIN_SCORE_RANGE = (0.2, 0.9)
 VOTE_MARGIN_RANGE = (0.3, 0.95)
 MISS_FRAMES = 30  # quadros de contexto guardados por leitura errada
+
+# teclas + / - / [ / ] -> (atributo, passo, faixa, rotulo): em cima do mesmo
+# _clamp/atribuicao/salvar/notificar para valores iguais de passo no tuning
+_TUNING_KEYS: dict[int, tuple[str, float, tuple[float, float], str]] = {
+    ord("+"): ("min_score", +0.05, MIN_SCORE_RANGE, "piso de confianca"),
+    ord("="): ("min_score", +0.05, MIN_SCORE_RANGE, "piso de confianca"),
+    ord("-"): ("min_score", -0.05, MIN_SCORE_RANGE, "piso de confianca"),
+    ord("_"): ("min_score", -0.05, MIN_SCORE_RANGE, "piso de confianca"),
+    ord("["): ("vote_margin", -0.05, VOTE_MARGIN_RANGE, "margem de votos"),
+    ord("{"): ("vote_margin", -0.05, VOTE_MARGIN_RANGE, "margem de votos"),
+    ord("]"): ("vote_margin", +0.05, VOTE_MARGIN_RANGE, "margem de votos"),
+    ord("}"): ("vote_margin", +0.05, VOTE_MARGIN_RANGE, "margem de votos"),
+}
 
 TUNING_PATH = Path("models/tuning.json")
 
@@ -110,6 +119,24 @@ SPEAK_BINS = ("espeak-ng", "espeak")
 def _clamp(value: float, limits: tuple) -> float:
     lo, hi = limits
     return float(min(hi, max(lo, value)))
+
+
+def _apply_tuning_key(key: int, tuning: Tuning, builder: PhraseBuilder, hud: Hud) -> None:
+    """Aplica uma tecla de tuning (+ / - / [ / ]): passo, clamp e persistencia.
+
+    Sincroniza o `PhraseBuilder` com o valor novo, grava em models/tuning.json
+    e avisa na interface. A tabela de passos fica em `_TUNING_KEYS`, e o
+    helper e testavel sem GUI.
+    """
+    attr, delta, limits, label = _TUNING_KEYS[key]
+    value = _clamp(getattr(tuning, attr) + delta, limits)
+    # passo de 0.05: arredonda em 3 casas para o tuning.json nao acumular
+    # ruido binario (0.6 - 0.05 == 0.54999... em ponto flutuante)
+    value = round(value, 3)
+    setattr(tuning, attr, value)
+    setattr(builder, attr, value)
+    tuning.save()
+    hud.notify(f"{label}: {value:.2f}")
 
 
 @dataclass
@@ -303,7 +330,7 @@ def _match_history(histories: list, center: np.ndarray) -> HandHistory:
     return best if best is not None else HandHistory()
 
 
-def _open_capture(args) -> tuple[cv2.VideoCapture | None, str]:
+def _open_capture(args: argparse.Namespace) -> tuple[cv2.VideoCapture | None, str]:
     src = args.source if args.source is not None else args.camera
     cap = cv2.VideoCapture(src)
     if cap.isOpened():
@@ -311,7 +338,7 @@ def _open_capture(args) -> tuple[cv2.VideoCapture | None, str]:
     return None, f"nao consegui abrir {'o video ' + str(src) if args.source else f'a camera {src}'}"
 
 
-def parse_args(argv=None):
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -367,7 +394,9 @@ def parse_args(argv=None):
     return ap.parse_args(argv)
 
 
-def _setup_models(args) -> tuple[LetterClassifier | None, LetterClassifier | None]:
+def _setup_models(
+    args: argparse.Namespace,
+) -> tuple[LetterClassifier | None, LetterClassifier | None]:
     clf_path = (
         Path(args.classifier) if args.classifier else Path(args.models) / "dactylology_clf.npz"
     )
@@ -388,7 +417,7 @@ def _setup_models(args) -> tuple[LetterClassifier | None, LetterClassifier | Non
     return classifier, motion_classifier
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
     cap, erro = _open_capture(args)
@@ -400,8 +429,8 @@ def main(argv=None):
     tuning = Tuning.load()
     builder = PhraseBuilder(hold_frames=args.hold, min_score=tuning.min_score,
                             vote_margin=tuning.vote_margin)
-    histories: list = []  # HandHistory da(s) mao(s) vista(s) recentemente
-    history: list = []  # frases salvas (ENTER), para o overlay
+    histories: list[HandHistory] = []  # HandHistory da(s) mao(s) vista(s) recentemente
+    history: list[str] = []  # frases salvas (ENTER), para o overlay
 
     hud = Hud(get_theme(args.theme))
     state = HudState(history=history)
@@ -477,7 +506,12 @@ def main(argv=None):
                 if key in (27, ord("q"), ord("Q")):
                     break
                 elif key == ord(" "):
+                    antes_espaco = len(builder.text)
                     builder.confirm()  # confirma a letra em leitura
+                    # a confirmacao manual tambem e uma leitura: se o usuario
+                    # apagar logo depois, o contexto dela vai para os misses
+                    if miss_log is not None and len(builder.text) > antes_espaco:
+                        miss_log.aceitou(builder.text[-1])
                 elif key in (ord("b"), ord("B")):
                     if miss_log is not None:
                         letra = miss_log.rejeitou(builder.text)
@@ -501,26 +535,8 @@ def main(argv=None):
                         hud.notify("falando...")
                     else:
                         hud.notify("sem espeak-ng: instale para ouvir a frase")
-                elif key in (ord("+"), ord("=")):
-                    tuning.min_score = _clamp(tuning.min_score + 0.05, MIN_SCORE_RANGE)
-                    builder.min_score = tuning.min_score
-                    tuning.save()
-                    hud.notify(f"piso de confianca: {tuning.min_score:.2f}")
-                elif key in (ord("-"), ord("_")):
-                    tuning.min_score = _clamp(tuning.min_score - 0.05, MIN_SCORE_RANGE)
-                    builder.min_score = tuning.min_score
-                    tuning.save()
-                    hud.notify(f"piso de confianca: {tuning.min_score:.2f}")
-                elif key in (ord("["), ord("{")):
-                    tuning.vote_margin = _clamp(tuning.vote_margin - 0.05, VOTE_MARGIN_RANGE)
-                    builder.vote_margin = tuning.vote_margin
-                    tuning.save()
-                    hud.notify(f"margem de votos: {tuning.vote_margin:.2f}")
-                elif key in (ord("]"), ord("}")):
-                    tuning.vote_margin = _clamp(tuning.vote_margin + 0.05, VOTE_MARGIN_RANGE)
-                    builder.vote_margin = tuning.vote_margin
-                    tuning.save()
-                    hud.notify(f"margem de votos: {tuning.vote_margin:.2f}")
+                elif key in _TUNING_KEYS:
+                    _apply_tuning_key(key, tuning, builder, hud)
                 elif key in (ord("h"), ord("H")):
                     state.overlay = "" if state.overlay == "history" else "history"
                 elif key in (ord("t"), ord("T")):

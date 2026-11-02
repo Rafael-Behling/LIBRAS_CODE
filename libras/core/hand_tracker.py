@@ -69,6 +69,11 @@ FINGER_CHAINS = {
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 FINGERS_4 = ("index", "middle", "ring", "pinky")
 
+# distancia maxima (unidades de frame) entre o centro da mao nova e a
+# anterior para continuarem sendo a mesma track; usado no `_smooth` e,
+# no app, no casamento do historico de features com a mao
+TRACK_MATCH_DIST = 0.12
+
 # grade de ancoras do detector de palma (medida: ver docstring do modulo)
 PALM_GRID_COLS = 48
 PALM_GRID_ROWS = 24
@@ -303,26 +308,26 @@ class HandTracker:
         prob = 1.0 / (1.0 + np.exp(-logits.astype(np.float64)))
         found: list = []
         for i in np.argsort(-prob):
-            p = float(prob[i])
+            anchor = int(i)
+            p = float(prob[anchor])
             if p < self.min_palm:
                 break
-            i = int(i)
-            if i >= PALM_GRID_SIZE:
+            if anchor >= PALM_GRID_SIZE:
                 # so a primeira grade foi medida; uma ancora fora dela ficaria
                 # sem posicao e viraria recorte no lugar errado
                 continue
-            row, col = divmod(i, PALM_GRID_COLS)
+            row, col = divmod(anchor, PALM_GRID_COLS)
             acx, acy = col * PALM_GRID_STEP_X, row * PALM_GRID_STEP_Y
-            ymin = min(PALM_CANVAS, max(0.0, acy + raw[i, 0]))
-            xmin = min(PALM_CANVAS, max(0.0, acx + raw[i, 1]))
-            ymax = min(PALM_CANVAS, max(0.0, acy + raw[i, 2]))
-            xmax = min(PALM_CANVAS, max(0.0, acx + raw[i, 3]))
+            ymin = min(PALM_CANVAS, max(0.0, acy + raw[anchor, 0]))
+            xmin = min(PALM_CANVAS, max(0.0, acx + raw[anchor, 1]))
+            ymax = min(PALM_CANVAS, max(0.0, acy + raw[anchor, 2]))
+            xmax = min(PALM_CANVAS, max(0.0, acx + raw[anchor, 3]))
             bw, bh = xmax - xmin, ymax - ymin
             if bw < 4 or bh < 4:
                 continue
             # angulo que deixa o vetor punho -> MCP do medio apontando para cima
-            vx = raw[i, 8] - raw[i, 4]
-            vy = raw[i, 9] - raw[i, 5]
+            vx = raw[anchor, 8] - raw[anchor, 4]
+            vy = raw[anchor, 9] - raw[anchor, 5]
             if abs(vx) + abs(vy) < 1e-6:
                 continue
             side = max(bw, bh)
@@ -633,7 +638,7 @@ class HandTracker:
                 d = float(np.linalg.norm(tr.mid - mid))
                 if d < best_d:
                     best, best_d = tr, d
-            if best is not None and best_d < 0.12:
+            if best is not None and best_d < TRACK_MATCH_DIST:
                 h.landmarks = (
                     self.smoothing * best.landmarks + (1.0 - self.smoothing) * h.landmarks
                 ).astype(np.float32)

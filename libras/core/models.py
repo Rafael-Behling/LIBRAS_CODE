@@ -67,8 +67,8 @@ def ensure_models(models_dir: Path | str = "models") -> Path:
 
     with zipfile.ZipFile(task_file) as z:
         names = z.namelist()
-        for target, _ in targets:
-            if target.exists() and target.stat().st_size > 1_000_000:
+        for target, size in targets:
+            if target.exists() and target.stat().st_size > size:
                 continue
             for name in names:
                 if name.endswith(target.name):

@@ -103,7 +103,6 @@ class Hud:
         self._letter_at = -10.0
         self._toast = ""
         self._toast_at = -10.0
-        self._overlay_at = -10.0
         # tiles de texto ja rasterizados: os rotulos e a marca se repetem muito
         # entre quadros, so a frase muda
         self._text_cache: dict = {}
@@ -136,10 +135,6 @@ class Hud:
         if current != self._letter:
             self._letter = current
             self._letter_at = self._t
-        if state.overlay and self._overlay_at < 0:
-            self._overlay_at = self._t
-        elif not state.overlay:
-            self._overlay_at = -10.0
 
         h, w = frame.shape[:2]
         self._skeleton(frame, state.hands)

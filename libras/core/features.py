@@ -288,6 +288,9 @@ class HandHistory:
     poses: list = field(default_factory=list)  # HandFeatures
     centers: list = field(default_factory=list)  # xy normalizado
     times: list = field(default_factory=list)  # timestamps
+    # velocidade de dobradilha do quadro anterior: e o que alimenta a
+    # aceleracao em `motion()` e no treino temporal
+    _last_vel: np.ndarray | None = field(default=None, init=False, repr=False, compare=False)
 
     def push(self, hand: Hand, t: float) -> HandFeatures:
         f = hand_features(hand)
@@ -307,13 +310,12 @@ class HandHistory:
         if len(self.poses) < 2:
             return None
         dt = self.times[-1] - self.times[-2]
-        prev_vel = getattr(self, "_last_vel", None)
         m = motion_features(
             self.poses[-2],
             self.poses[-1],
             self.centers[-2],
             self.centers[-1],
-            prev_vel,
+            self._last_vel,
             dt or 1 / 30.0,
         )
         self._last_vel = m.velocity

@@ -127,14 +127,17 @@ def fit(
     W = rng.normal(0.0, 0.01, (d, k)).astype(np.float32)
     b = np.zeros(k, np.float32)
 
-    # one-hot dos rotulos do lote, reaproveitada por iteracao
+    # one-hot dos rotulos do lote: alocada uma vez e zerada a cada iteracao,
+    # porque o tamanho do lote e fixo (min(batch, n))
+    rows = np.arange(min(batch, n))
+    oh = np.zeros((len(rows), k), np.float32)
     for it in range(iters):
-        idx = rng.integers(0, n, size=min(batch, n))
+        idx = rng.integers(0, n, size=len(rows))
         xb, yb = Xs[idx], Y[idx]
         p = softmax(xb @ W + b)
-        oh = np.zeros_like(p)
-        oh[np.arange(len(idx)), yb] = 1.0
-        g = (p - oh) / len(idx)  # (b, K)
+        oh[:, :] = 0.0
+        oh[rows, yb] = 1.0
+        g = (p - oh) / len(rows)  # (b, K)
         grad_W = xb.T @ g + l2 * W
         grad_b = g.sum(axis=0)
         W -= lr * grad_W

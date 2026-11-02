@@ -25,6 +25,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from libras import app
+from libras.core.phrase import PhraseBuilder
 from libras.data.synthetic import make_pose
 from libras.signs.dactylology import LetterGuess
 
@@ -115,6 +116,42 @@ class TestTuning(unittest.TestCase):
             t2 = app.Tuning.load(Path(tmp) / "t.json")
         self.assertEqual(t2.min_score, 0.65)
         self.assertEqual(t2.vote_margin, 0.75)
+
+
+class TestTuningKeys(unittest.TestCase):
+    """Teclas + / - / [ / ] pelo helper, sem janela de video."""
+
+    @staticmethod
+    def _apply(key: int, tuning=None, builder=None):
+        with mock.patch.object(app.Tuning, "save") as save:
+            tuning = tuning if tuning is not None else app.Tuning()
+            builder = builder if builder is not None else PhraseBuilder()
+            hud = mock.MagicMock()
+            app._apply_tuning_key(key, tuning, builder, hud)
+        return tuning, builder, hud, save
+
+    def test_mais_sobe_o_piso_e_sincroniza_o_builder(self):
+        t, b, hud, save = self._apply(ord("+"))
+        self.assertEqual(t.min_score, 0.55)
+        self.assertEqual(b.min_score, 0.55)
+        hud.notify.assert_called_once_with("piso de confianca: 0.55")
+        save.assert_called_once()
+
+    def test_colchete_baixo_a_margem_de_votos(self):
+        t, b, hud, _ = self._apply(ord("["))
+        self.assertEqual(t.vote_margin, 0.55)
+        self.assertEqual(b.vote_margin, 0.55)
+        hud.notify.assert_called_once_with("margem de votos: 0.55")
+
+    def test_valores_fora_da_faixa_sao_recortados(self):
+        top = app.Tuning(min_score=app.MIN_SCORE_RANGE[1])
+        t, b, _, _ = self._apply(ord("+"), tuning=top)
+        self.assertEqual(t.min_score, app.MIN_SCORE_RANGE[1])
+        self.assertEqual(b.min_score, app.MIN_SCORE_RANGE[1])
+        floor = app.Tuning(vote_margin=app.VOTE_MARGIN_RANGE[0])
+        t2, b2, _, _ = self._apply(ord("["), tuning=floor)
+        self.assertEqual(t2.vote_margin, app.VOTE_MARGIN_RANGE[0])
+        self.assertEqual(b2.vote_margin, app.VOTE_MARGIN_RANGE[0])
 
 
 class TestMissLogger(unittest.TestCase):
