@@ -15,13 +15,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from libras.core.features import HandFeatures, HandHistory, hand_features
+from libras.core.features import HandFeatures, HandHistory, MotionFeatures, hand_features
 from libras.core.hand_tracker import (
     MIDDLE_MCP,
     PALM_GRID_SIZE,
     WRIST,
     HandTracker,
 )
+from libras.data.synthetic import make_pose
 
 ROOT = Path(__file__).resolve().parents[1]
 MODELS = ROOT / "models"
@@ -222,6 +223,43 @@ class TestQuality(unittest.TestCase):
             self.tracker._quality(lm), 0.5, "mao de perfil rejeitada como fantasma"
         )
 
+    def test_L_pose_scores_well(self):
+        """Na pose L o indicador fica estendido e as outras tres falanges
+        proximais se dobram no MCP apontando para o lado oposto (cos medido
+        -0.43 a -0.69). A checagem antiga exigia as QUATRO paralelas e zerava
+        a nota de uma mao real; estes sao os landmarks de um quadro real de L
+        (normalizados num frame 640x480)."""
+        lm = np.array(
+            [
+                (0.74064, 0.59764, 0.00000),
+                (0.68524, 0.55029, -0.00558),
+                (0.64348, 0.51007, -0.01702),
+                (0.60090, 0.48893, -0.03087),
+                (0.56152, 0.47648, -0.04624),
+                (0.67166, 0.41712, -0.01660),
+                (0.66293, 0.37030, -0.03423),
+                (0.65741, 0.33107, -0.05225),
+                (0.65305, 0.29402, -0.06712),
+                (0.70897, 0.40032, -0.02164),
+                (0.67910, 0.44453, -0.03432),
+                (0.67183, 0.48324, -0.03401),
+                (0.67596, 0.49429, -0.03358),
+                (0.74084, 0.41316, -0.02805),
+                (0.71408, 0.47021, -0.03422),
+                (0.70138, 0.49757, -0.02199),
+                (0.70372, 0.49952, -0.01465),
+                (0.76855, 0.43722, -0.03710),
+                (0.74419, 0.48518, -0.03774),
+                (0.72519, 0.51223, -0.02673),
+                (0.72106, 0.51901, -0.01798),
+            ],
+            np.float32,
+        )
+        self.tracker._frame_shape = (480, 640, 3)
+        self.assertGreaterEqual(
+            self.tracker._quality(lm), 0.5, "pose L rejeitada como fantasma"
+        )
+
 
 @unittest.skipUnless(_photo() is not None, "fixture tests/data/hands.jpg ausente")
 class TestFeatures(unittest.TestCase):
@@ -259,6 +297,29 @@ class TestFeatures(unittest.TestCase):
         self.assertLess(
             abs(float(np.subtract(vecs[0], vecs[1]).sum())), 1.0, "curl mudou demais com a escala"
         )
+
+
+class TestFeatureNames(unittest.TestCase):
+    """O vetor e a lista de nomes nao podem divergir (nem repetir feature)."""
+
+    def test_motion_vector_matches_names(self):
+        m = MotionFeatures(
+            velocity=np.zeros(5, np.float32),
+            tip_velocity=np.zeros((5, 2), np.float32),
+            center_velocity=np.zeros(2, np.float32),
+            acceleration=np.zeros(5, np.float32),
+            spread=0.0,
+            path_length=0.0,
+        )
+        self.assertEqual(len(m.vector()), len(MotionFeatures.names()))
+
+    def test_history_vector_matches_names_sem_straightness_duplicada(self):
+        hist = HandHistory()
+        for k in range(6):
+            hist.push(make_pose(curl=(0.0, 0.0, 0.0, 0.0, 0.0)), k / 30.0)
+        names = HandHistory.names()
+        self.assertEqual(len(hist.vector()), len(names))
+        self.assertEqual(len(names), len(set(names)), "feature duplicada no vetor temporal")
 
 
 if __name__ == "__main__":

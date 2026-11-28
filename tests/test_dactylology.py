@@ -9,13 +9,14 @@ compartilham a mesma pose e como o classificador lida com isso.
 import sys
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from libras.core.features import HandHistory
 from libras.core.hand_tracker import FINGERS
 from libras.data.synthetic import make_pose
-from libras.signs.dactylology import LETTERS, recognise
+from libras.signs.dactylology import LETTERS, MOTION_LETTERS, TURN_HOOK, recognise
 
 CURL = FINGERS  # polegar, indicador, medio, anelar, mininho
 
@@ -56,12 +57,28 @@ class TestDactylologyRules(unittest.TestCase):
         """Letras cuja pose nao e compartilhada com outra devem sair
         certainemente. A/I/G sao o contra-exemplo: a pose e identica e so a
         direcao separa."""
-        for name in ("B", "F", "N", "O", "P", "R", "S", "T", "W", "X"):
+        for name in ("B", "F", "N", "O", "P", "R", "S", "T", "X"):
             with self.subTest(letter=name):
                 g = recognise(pose(name))
                 self.assertIn(
                     name, g.candidates, f"{name}: esperado entre os candidatos, veio {g.candidates}"
                 )
+        gw = recognise(pose("W", rotation=180.0))
+        self.assertIn("W", gw.candidates, f"W para cima veio {gw.candidates}")
+
+    def test_m_points_down_and_w_points_up(self):
+        """M e W tem os tres dedos estendidos; em Libras M aponta para baixo e
+        W para cima. O M antigo do dataset era lido como L/W e por isso nao
+        era detectado ao vivo."""
+        m = pose("M")
+        w = pose("W", rotation=180.0)
+        gm = recognise(m)
+        gw = recognise(w)
+        self.assertEqual("M", gm.letter, f"M veio {gm.letter} {gm.candidates}")
+        self.assertEqual("W", gw.letter, f"W veio {gw.letter} {gw.candidates}")
+        self.assertNotIn("L", gm.candidates)
+        self.assertNotIn("W", gm.candidates)
+        self.assertNotIn("M", gw.candidates)
 
     def test_ambiguity_is_reported_not_guessed(self):
         """A/I/G tem a mesma pose. O modulo tem de dizer que nao sabe, em vez
@@ -157,6 +174,10 @@ class TestDactylologyRules(unittest.TestCase):
         movido = recognise(pose("I"), hist2)
         self.assertIsNotNone(movido)
 
+    def test_motion_letters_are_only_j_and_z(self):
+        """W e uma pose estatica; J e Z sao as unicas que so existem com movimento."""
+        self.assertEqual(MOTION_LETTERS, frozenset("JZ"))
+
     def test_fast_transition_does_not_vote(self):
         """Mao voando entre duas poses nao tem letra: votar no meio da
         transicao enchia a frase de lixo quando se datilologava o alfabeto em
@@ -192,6 +213,75 @@ class TestDactylologyRules(unittest.TestCase):
         g = recognise(pose("E"))
         self.assertIsNotNone(g)
         self.assertLessEqual(len(g.candidates), 3)
+
+
+class TestTrajetoriaJZ(unittest.TestCase):
+    """J e Z so existem com movimento e se separam pela FORMA do caminho:
+    a Z e tres trechos retos com duas quinas, a J e um traco com gancho
+    curvo no fim, sem quina. O perfil de trajetoria (quinas + giramento
+    acumulado) e quem decide -- a straightness sozinha nao separa as duas."""
+
+    Z_PATH: ClassVar = [(0, 0), (0.13, 0), (0, 0.08), (0.13, 0.08)]
+    J_PATH: ClassVar = [(0, 0), (0, -0.10), (0.06, -0.14), (0.13, -0.06)]
+    RETA_PATH: ClassVar = [(0, 0), (0.20, 0)]
+
+    @staticmethod
+    def _caminho(pontos, n=18):
+        """(dx, dy) por quadro, interpolando os pontos-chave."""
+        k = len(pontos) - 1
+        dx = np.zeros(n, np.float32)
+        dy = np.zeros(n, np.float32)
+        for i in range(n):
+            t = (i / max(1, n - 1)) * k
+            seg = min(k - 1, int(t))
+            f = t - seg
+            a, b = pontos[seg], pontos[seg + 1]
+            dx[i] = a[0] + (b[0] - a[0]) * f
+            dy[i] = a[1] + (b[1] - a[1]) * f
+        return dx, dy
+
+    def _leitura(self, pontos):
+        """Leitura final + historico da mao percorrendo `pontos`."""
+        dx, dy = self._caminho(pontos)
+        hist = HandHistory()
+        g = None
+        for i in range(len(dx)):
+            h = pose("I")
+            h.landmarks = h.landmarks + np.array([dx[i], dy[i], 0], "float32")
+            g = recognise(h, hist)
+            hist.push(h, i / 30.0)
+        return hist, g
+
+    def test_perfil_da_z_tem_duas_quinas(self):
+        hist, _ = self._leitura(self.Z_PATH)
+        p = hist.profile()
+        self.assertEqual(p.corners, 2, f"quinas: {p}")
+        self.assertLess(p.vertical_frac, 0.8, f"Z devia correr na horizontal: {p}")
+
+    def test_perfil_da_j_e_gancho_sem_quinas(self):
+        hist, _ = self._leitura(self.J_PATH)
+        p = hist.profile()
+        self.assertLessEqual(p.corners, 1, f"gancho nao deveria ter quinas: {p}")
+        self.assertGreaterEqual(p.turn, TURN_HOOK, f"giramento: {p}")
+
+    def test_z_lida_como_z_e_j_como_j(self):
+        """O rival de movimento sai dos candidatos: antes, com a
+        straightness sozinha, J e Z empatavam em toda trajetoria."""
+        for pontos, esperado, rival in ((self.Z_PATH, "Z", "J"), (self.J_PATH, "J", "Z")):
+            with self.subTest(letra=esperado):
+                _, g = self._leitura(pontos)
+                self.assertEqual(g.letter, esperado, f"cands: {g.candidates}")
+                self.assertNotIn(
+                    rival, g.candidates, f"{rival} nao saiu dos candidatos: {g.candidates}"
+                )
+
+    def test_caminho_reto_mantem_j_e_z_ambiguos(self):
+        """Sem quina e sem gancho, o reconhecedor nao pode chutar: J e Z
+        continuam candidatos e a votacao temporal da frase decide."""
+        _, g = self._leitura(self.RETA_PATH)
+        self.assertIn("J", g.candidates)
+        self.assertIn("Z", g.candidates)
+        self.assertTrue(g.ambiguous)
 
 
 import numpy as np

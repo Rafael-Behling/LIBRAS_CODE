@@ -74,6 +74,18 @@ FINGERS_4 = ("index", "middle", "ring", "pinky")
 # no app, no casamento do historico de features com a mao
 TRACK_MATCH_DIST = 0.12
 
+# Cosseno minimo entre duas falanges proximais para contarem como paralelas
+# na checagem de plausibilidade (ver `HandTracker._quality`). Com 0.7, as
+# tres falanges dobradas do L passam (medido >= 0.98) e as poses reais do
+# dataset ficam todas >= 0.94 no criterio "ordem dos metacarpais OU tres
+# paralelas".
+QUALITY_PARALLEL_COS = 0.7
+
+# PIP-TIP / MCP-PIP maximo dentro do mesmo dedo. Num dedo estendido a razao
+# fica ~0.6-0.9, mas a perspectiva pode esticar o segmento distal: medido
+# 2.85 na letra V do dataset. Acima de 3.2 deixa de ser fisiologico.
+QUALITY_TIP_RATIO = 3.2
+
 # grade de ancoras do detector de palma (medida: ver docstring do modulo)
 PALM_GRID_COLS = 48
 PALM_GRID_ROWS = 24
@@ -439,6 +451,20 @@ class HandTracker:
         Todas as razoes sao medidas em pixels, nao em coordenadas normalizadas:
         normalizar x por W e y por H mistura escalas diferentes e torna o
         limiar dependente do aspecto do frame.
+
+        A checagem de plausibilidade nao pode exigir que as quatro falanges
+        proximais sejam paralelas: na pose L o indicador aponta para cima e os
+        outros tres se dobram no MCP apontando para a palma, entao as direcoes
+        ficam opostas (cos medido -0.43 a -0.69) e a mao real era rejeitada.
+        A regra nova aceita a ordem anatomica dos metacarpais OU tres falanges
+        proximais paralelas -- o que cobre L, punho, mao aberta e as poses de
+        perfil, e ainda rejeita landmarks aleatorios (so 15% tem a ordem certa
+        e 26% tem tres falanges paralelas).
+
+        O corte de ossos "vizinhos" (maior/menor) tambem saiu: num dedo
+        dobrado a falange projetada encolhe para poucos pixels e a razao entre
+        o indicador estendido e o mininho dobrado passava de 12x numa mao real
+        de L. O que sobrou compara apenas ossos do mesmo dedo.
         """
         h, w = self._frame_shape[:2]
         px = lm[:, :2] * np.array([w, h], np.float32)
@@ -479,60 +505,65 @@ class HandTracker:
         if idx < 0.5 or idx > 1.35:
             score -= 0.5
 
-        # ossos vizinhos nao podem diferir em mais de ~12x (o dobro do medido)
-        bones = [
-            (WRIST, MIDDLE_MCP),
-            (MIDDLE_MCP, MIDDLE_PIP),
-            (MIDDLE_PIP, MIDDLE_TIP),
-            (INDEX_MCP, INDEX_PIP),
-            (INDEX_PIP, INDEX_TIP),
-            (PINKY_MCP, PINKY_TIP),
-            (PINKY_MCP, PINKY_PIP),
-            (PINKY_PIP, PINKY_TIP),
-        ]
-        lens = [float(np.linalg.norm(px[a] - px[b])) for a, b in bones]
-        if min(lens) < 1e-3:
-            return 0.0
-        rb = max(lens) / min(lens)
-        if rb > 12.0:
-            score -= 0.8
-        elif rb > 6.0:
-            score -= 0.3
-
-        # dedos nao sao uma regua: matriz rastreada, so penaliza muito
+        # dedos nao sao uma regua: o segmento distal pode ficar maior que o
+        # proximal por perspectiva (medido ate 2.85 na letra V do dataset).
+        # A razao e medida DENTRO do mesmo dedo -- comparar ossos de dedos
+        # diferentes nao vale, porque o dedo dobrado projeta ossos curtos.
         for base, pip, tip in (
             (INDEX_MCP, INDEX_PIP, INDEX_TIP),
             (MIDDLE_MCP, MIDDLE_PIP, MIDDLE_TIP),
+            (RING_MCP, RING_PIP, RING_TIP),
             (PINKY_MCP, PINKY_PIP, PINKY_TIP),
         ):
             b = float(np.linalg.norm(px[base] - px[pip]))
             t = float(np.linalg.norm(px[pip] - px[tip]))
             if b < 1e-3:
-                return 0.0
-            r = t / b
-            if r > 1.6:
+                # dedo apontando para a camera: a razao nao significa nada
+                continue
+            if t / b > QUALITY_TIP_RATIO:
                 score -= 0.3
 
-        # as 4 falanges proximais sao praticamente paralelas mesmo em punho
-        # fechado (o que dobra e a partir do PIP): coseno minimo de +0.99 na
-        # foto de teste contra <= +0.06 em 21 pontos jogados ao acaso. E o que
-        # separa ruido do detector de um esqueleto de verdade.
+        # Ordem anatomica dos metacarpais (indicador, medio, anelar, mininho)
+        # ao longo da linha da mao. Em landmarks aleatorios ela quase nunca
+        # sai certa (medido: 15%); nas poses reais sai, exceto em alguns
+        # quadros de perfil (C, O, P), em que a projecao inverte.
+        a, b = px[INDEX_MCP], px[PINKY_MCP]
+        d = b - a
+        d2 = float(d @ d)
+        ordered = False
+        if d2 > 1e-9:
+            proj = [(px[m] - a) @ d / d2 for m in (INDEX_MCP, MIDDLE_MCP, RING_MCP, PINKY_MCP)]
+            ordered = proj[0] < proj[1] < proj[2] < proj[3]
+
+        # Tres das quatro falanges proximais paralelas: e o que acontece no L
+        # (as tres dobradas apontam juntas para a palma, o indicador para
+        # cima), no punho e na mao aberta. No L a checagem antiga exigia as
+        # QUATRO paralelas e zerava a nota de uma mao real (cos -0.43 a -0.69
+        # entre o indicador e as outras tres).
+        parallel = False
         pairs = (
             (INDEX_MCP, INDEX_PIP),
             (MIDDLE_MCP, MIDDLE_PIP),
             (RING_MCP, RING_PIP),
             (PINKY_MCP, PINKY_PIP),
         )
-        dirs = np.array([px[b] - px[a] for a, b in pairs], np.float32)
+        dirs = np.array([px[pip] - px[mcp] for mcp, pip in pairs], np.float32)
         norms = np.linalg.norm(dirs, axis=1)
-        if norms.min() < 1e-3:
-            return 0.0
-        unit = dirs / norms[:, None]
-        cos = np.clip((unit @ unit.T)[np.triu_indices(4, 1)], -1.0, 1.0)
-        if cos.min() < 0.0:
+        if norms.min() >= 1e-3:
+            unit = dirs / norms[:, None]
+            cos = unit @ unit.T
+            parallel = any(
+                cos[i, j] >= QUALITY_PARALLEL_COS
+                and cos[i, k] >= QUALITY_PARALLEL_COS
+                and cos[j, k] >= QUALITY_PARALLEL_COS
+                for i, j, k in ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3))
+            )
+
+        # a ordem sozinha ja rejeita landmarks aleatorios; a uniao com o
+        # paralelismo cobre o L e as poses de perfil. Sem nenhuma das duas,
+        # o esqueleto nao parece uma mao.
+        if not (ordered or parallel):
             score -= 0.8
-        elif cos.min() < 0.3:
-            score -= 0.3
 
         # a mao nao pode estar metade fora do quadro
         out = (

@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -152,17 +153,27 @@ class Tuning:
 
     @classmethod
     def load(cls, path: Path = TUNING_PATH) -> Tuning:
-        if not path.exists():
-            return cls()
+        """Le o tuning salvo; qualquer arquivo invalido cai no padrao.
+
+        O JSON e editavel a mao, entao o conteudo pode ser qualquer coisa:
+        `null`, lista, valor nao numerico ou NaN. Cada campo invalido e
+        ignorado isoladamente -- um `min_score` ruim nao descarta a
+        `vote_margin` que estava certa.
+        """
         try:
             d = json.loads(path.read_text())
         except (OSError, ValueError):
             return cls()
+        if not isinstance(d, dict):
+            return cls()
         tuning = cls()
-        if "min_score" in d:
-            tuning.min_score = _clamp(float(d["min_score"]), MIN_SCORE_RANGE)
-        if "vote_margin" in d:
-            tuning.vote_margin = _clamp(float(d["vote_margin"]), VOTE_MARGIN_RANGE)
+        for attr, limits in (("min_score", MIN_SCORE_RANGE), ("vote_margin", VOTE_MARGIN_RANGE)):
+            try:
+                value = float(d[attr])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(value):
+                setattr(tuning, attr, _clamp(value, limits))
         return tuning
 
     def save(self, path: Path = TUNING_PATH) -> None:
@@ -338,6 +349,25 @@ def _open_capture(args: argparse.Namespace) -> tuple[cv2.VideoCapture | None, st
     return None, f"nao consegui abrir {'o video ' + str(src) if args.source else f'a camera {src}'}"
 
 
+def _init_window(args: argparse.Namespace, display: np.ndarray) -> None:
+    """Cria a janela de video uma vez, ja no tamanho da primeira exibicao.
+
+    Redimensionar a cada quadro brigava com o usuario (o resize manual era
+    desfeito no quadro seguinte) e custava uma chamada de janela por frame.
+    O tamanho nao muda com o video, entao o setup fica fora do loop.
+    """
+    if args.fullscreen:
+        cv2.namedWindow(WINDOW, cv2.WINDOW_FULLSCREEN)
+        return
+    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
+    if args.width and args.height:
+        w, h = _fit_window(args.width, args.height)
+    else:
+        h, w = display.shape[:2]
+        w, h = _fit_window(int(w * 1.3), int(h * 1.3))
+    cv2.resizeWindow(WINDOW, w, h)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -449,6 +479,7 @@ def main(argv: list[str] | None = None) -> int:
 
     prev = time.time()
     fps = 0.0
+    window_ready = False
     try:
         while True:
             ok, frame = cap.read()
@@ -487,20 +518,14 @@ def main(argv: list[str] | None = None) -> int:
                 state.fps = fps
                 state.hold_progress = builder.hold_progress
                 state.hold_total = builder.hold_frames
+                state.min_score = tuning.min_score
+                state.vote_margin = tuning.vote_margin
+                state.locked = builder.locked
                 display = hud.render(frame, state)
 
-                if args.fullscreen:
-                    cv2.namedWindow(WINDOW, cv2.WINDOW_FULLSCREEN)
-                else:
-                    cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-                    if args.width and args.height:
-                        cv2.resizeWindow(WINDOW, *_fit_window(args.width, args.height))
-                    else:
-                        h, w = display.shape[:2]
-                        cv2.resizeWindow(
-                            WINDOW,
-                            *_fit_window(int(w * 1.3), int(h * 1.3)),
-                        )
+                if not window_ready:
+                    _init_window(args, display)
+                    window_ready = True
                 cv2.imshow(WINDOW, display)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (27, ord("q"), ord("Q")):

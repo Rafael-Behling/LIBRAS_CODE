@@ -86,6 +86,10 @@ class HudState:
     hold_total: float = 1.0
     history: list = field(default_factory=list)
     overlay: str = ""  # "", "help" ou "history"
+    # ajustes de tuning (+ / - / [ / ]): None esconde o chip da barra superior
+    min_score: float | None = None
+    vote_margin: float | None = None
+    locked: bool = False  # corrida travada: soltar a pose para repetir
 
 
 class Hud:
@@ -103,6 +107,8 @@ class Hud:
         self._letter_at = -10.0
         self._toast = ""
         self._toast_at = -10.0
+        self._last_len = 0  # len da frase no quadro anterior: cresceu = commit
+        self._commit_at = -10.0  # instante do ultimo caractere que entrou na frase
         # tiles de texto ja rasterizados: os rotulos e a marca se repetem muito
         # entre quadros, so a frase muda
         self._text_cache: dict = {}
@@ -135,6 +141,13 @@ class Hud:
         if current != self._letter:
             self._letter = current
             self._letter_at = self._t
+
+        # commit: a frase cresceu desde o quadro passado (letra ou espaco).
+        # marca o instante para o flash do chip; apagar (B) encolhe e nao acende
+        text_now = (getattr(phrase, "text", "") or "") if phrase else ""
+        if len(text_now) > self._last_len:
+            self._commit_at = self._t
+        self._last_len = len(text_now)
 
         h, w = frame.shape[:2]
         self._skeleton(frame, state.hands)
@@ -184,7 +197,9 @@ class Hud:
         """
         if not text or font is None:
             return 0.0
-        fill = (*self.theme.rgb(color), int(max(0, min(255, alpha))))
+        # tiles entram direto no frame BGR: a cor e rasterizada em BGR, nao
+        # em RGB, senao os canais trocados viram o ciano em laranja na tela
+        fill = (*self.theme.bgr(color), int(max(0, min(255, alpha))))
         key = (text, id(font), fill, round(float(tracking), 2))
         hit = self._text_cache.get(key)
         if hit is not None:
@@ -316,16 +331,17 @@ class Hud:
 
         tile = Image.new("RGBA", (iw, ih), (0, 0, 0, 0))
         d = ImageDraw.Draw(tile)
+        # tile colado 1:1 no frame BGR: mesma correcao de canais do texto
         box = (0, 0, iw - 1, ih - 1)
         if fill is not None and fill_alpha > 0:
-            d.rounded_rectangle(box, rr, fill=(*self.theme.rgb(fill), int(255 * fill_alpha)))
+            d.rounded_rectangle(box, rr, fill=(*self.theme.bgr(fill), int(255 * fill_alpha)))
         if outline is not None and outline_alpha > 0:
             ow = max(1, int(outline_width))
             inner = (ow // 2, ow // 2, iw - 1 - ow // 2, ih - 1 - ow // 2)
             d.rounded_rectangle(
                 inner,
                 max(0, rr - ow // 2),
-                outline=(*self.theme.rgb(outline), int(255 * outline_alpha)),
+                outline=(*self.theme.bgr(outline), int(255 * outline_alpha)),
                 width=ow,
             )
         self._paste(frame, tile, ix, iy)
@@ -486,6 +502,40 @@ class Hud:
             tracking=1.6,
         )
 
+        # ajustes de tuning fixos no centro: o piso e a margem sao invisiveis
+        # fora do toast fugaz dos atalhos + / - / [ / ] -- aqui eles ficam
+        # sempre legiveis (ou escondidos quando a janela e apertada)
+        if state.min_score is None or state.vote_margin is None or w < 900:
+            return
+        tuning = f"PISO {state.min_score:.2f}   MARGEM {state.vote_margin:.2f}"
+        tuning_w = self._text_w(fonts["tiny"], tuning, 1.6) + 30 * sc
+        tuning_x0 = m + brand_w + 28 * sc
+        tuning_x1 = px - 28 * sc
+        if tuning_w > tuning_x1 - tuning_x0:
+            return
+        tx = (tuning_x0 + tuning_x1) / 2 - tuning_w / 2
+        self._rrect(
+            frame,
+            tx,
+            m,
+            tuning_w,
+            40 * sc,
+            20 * sc,
+            fill=th.bg,
+            fill_alpha=th.glass_alpha * 0.55,
+            outline=th.border,
+            outline_alpha=th.border_alpha * 0.7,
+        )
+        self._text(
+            frame,
+            tx + 15 * sc,
+            m + 14 * sc,
+            tuning,
+            fonts["tiny"],
+            th.text_dim,
+            tracking=1.6,
+        )
+
     # --- barra inferior ------------------------------------------------------
 
     def _bottombar(self, frame, w: int, h: int, state: HudState) -> None:
@@ -528,6 +578,15 @@ class Hud:
         ccy = y0 + 10 * sc + chip / 2
         ccx = x0 + 12 * sc + chip / 2
         anim = _ease_out((self._t - self._letter_at) / 0.25)
+        # flash de commit: a frase acabou de crescer, o chip pulsa em verde
+        # e o halo se apaga em ~0.4 s -- a letra "entrou", nao apareceu
+        just = self._t - self._commit_at
+        flash = _ease_out(min(1.0, max(0.0, just / 0.4))) if 0.0 <= just < 0.4 else 0.0
+        ring = th.primary
+        if current and flash > 0.0:
+            ring = _mix(th.primary, th.success, 1.0 - flash)
+            self._glow(frame, ccx, ccy, chip * (0.75 + 0.55 * flash), th.success,
+                       0.5 * (1.0 - flash))
         self._rrect(
             frame,
             ccx - chip / 2,
@@ -537,7 +596,7 @@ class Hud:
             18 * sc,
             fill=th.surface,
             fill_alpha=0.9,
-            outline=th.primary if current else th.border,
+            outline=ring if current else th.border,
             outline_alpha=(0.85 * (0.5 + 0.5 * anim)) if current else th.border_alpha,
             outline_width=2 if current else 1,
         )
@@ -578,27 +637,57 @@ class Hud:
         base = y0 + bar_h / 2 - ascent / 2 + 4 * sc
         if shown.strip():
             self._text(frame, sx, base, text, f, th.text)
+            tail = sx + self._text_w(f, text)
             if current:
-                cw = self._text_w(f, text)
-                self._text(frame, sx + cw, base, current, f, th.primary)
-                caret = sx + cw + self._text_w(f, current) + 3 * sc
+                self._text(frame, tail, base, current, f, th.primary)
+                caret = tail + self._text_w(f, current) + 3 * sc
                 blink = 0.5 + 0.5 * math.sin(self._t * 3.2)
                 level = round(blink * 12) / 12.0
                 self._text(frame, caret, base, "▌", f, th.primary, alpha=int(90 + 165 * level))
+            # corrida travada: a pose foi aceita e so libera quando a mao sair
+            if state.locked:
+                hint = "· solte a pose para repetir"
+                hint_f = fonts["tiny"]
+                hint_w = self._text_w(hint_f, hint, 1.0)
+                hx = (caret if current else tail) + 14 * sc
+                if hx + hint_w <= mx:
+                    asc_hint = hint_f.getmetrics()[0]
+                    self._text(
+                        frame, hx, base + ascent - asc_hint, hint, hint_f,
+                        th.text_faint, tracking=1.0,
+                    )
         else:
             self._text(frame, sx, base, "mostre uma letra à câmera", fonts["body"], th.text_faint)
 
-        # --- coluna 3: confianca ---
-        self._meter(frame, x0 + bw - 12 * sc - 170 * sc, y0, bar_h, w, confidence, bool(current))
+        # --- coluna 3: confianca / corrida de votos ---
+        votes = list(getattr(phrase, "votes", []) or []) if phrase else []
+        self._meter(
+            frame, x0 + bw - 12 * sc - 170 * sc, y0, bar_h, w, confidence, bool(current), votes
+        )
 
     def _meter(
-        self, frame, x: float, y: float, bar_h: float, w: int, confidence: float, live: bool
+        self,
+        frame,
+        x: float,
+        y: float,
+        bar_h: float,
+        w: int,
+        confidence: float,
+        live: bool,
+        votes: list | None = None,
     ) -> None:
-        """Confianca da votacao: rotulo + trilha arredondada + preenchimento.
+        """Confianca da votacao sozinha ou corrida entre candidatos.
+
+        Com um candidato so a rotulo + trilha arredondada bastam; com dois
+        ou mais (poses ambiguas D/L, U/V, B/C) a votacao entre as letras e
+        mais honesta em lanes do que em um numero unico.
 
         O rotulo quantiza em passos de 5%: sem isso o texto mudaria por
         quadro e o cache de tiles nunca acertaria.
         """
+        if votes and len(votes) >= 2:
+            self._vote_race(frame, x, y, bar_h, w, votes, confidence)
+            return
         sc = _scale(w)
         fonts = self._fonts(w)
         th = self.theme
@@ -626,6 +715,62 @@ class Hud:
                 fill=col,
                 fill_alpha=0.95,
             )
+
+    def _vote_race(
+        self, frame, x: float, y: float, bar_h: float, w: int, votes: list, confidence: float
+    ) -> None:
+        """Lanes da votacao: cada candidato com o peso que ja acumulou.
+
+        As larguras sao relacoes entre os os pesos das lanes exibidas, o
+        que torna a vantagem do lider direta de ler. O rotulo do percentil
+        quantiza em passos de 5% para o cache de texto bater.
+        """
+        sc = _scale(w)
+        fonts = self._fonts(w)
+        th = self.theme
+        track_w = 150 * sc
+        rows = list(votes[:3])
+        total = sum(weight for _nome, weight in rows) or 1.0
+        col0 = (
+            th.success if confidence >= 0.75 else (th.primary if confidence >= 0.45 else th.accent)
+        )
+
+        self._text(
+            frame, x, y + bar_h * 0.12, "VOTAÇÃO", fonts["tiny"], th.text_faint, tracking=2.0
+        )
+        n = len(rows)
+        lane_top, lane_bottom = bar_h * 0.40, bar_h * 0.78
+        ys = (
+            [lane_top + (lane_bottom - lane_top) * (i / (n - 1)) for i in range(n)]
+            if n > 1
+            else [(lane_top + lane_bottom) / 2]
+        )
+        for i, (nome, weight) in enumerate(rows):
+            ry = y + ys[i]
+            lead = i == 0
+            nome_col = th.text if lead else th.text_dim
+            self._text(frame, x, ry - 5 * sc, nome, fonts["mark"], nome_col)
+            lx = x + 22 * sc
+            lw = track_w - 22 * sc - (36 * sc if lead else 0)
+            ty = ry - 2 * sc
+            self._rrect(frame, lx, ty, lw, 5 * sc, 2.5 * sc, fill=th.border, fill_alpha=0.40)
+            frac = max(0.0, min(1.0, weight / total))
+            if frac > 0:
+                self._rrect(
+                    frame,
+                    lx,
+                    ty,
+                    max(lw * frac, 5 * sc),
+                    5 * sc,
+                    2.5 * sc,
+                    fill=col0 if lead else th.joint,
+                    fill_alpha=0.90 if lead else 0.70,
+                )
+            if lead:
+                pct = int(round(confidence * 20)) * 5
+                self._text(
+                    frame, x + track_w, ry - 5 * sc, f"{pct}%", fonts["mark"], col0, align="right"
+                )
 
     # --- estado ocioso -------------------------------------------------------
 

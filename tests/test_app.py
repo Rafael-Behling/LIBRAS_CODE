@@ -117,6 +117,72 @@ class TestTuning(unittest.TestCase):
         self.assertEqual(t2.min_score, 0.65)
         self.assertEqual(t2.vote_margin, 0.75)
 
+    def test_valor_nao_numerico_e_ignorado_sem_descartar_o_resto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "t.json"
+            p.write_text('{"min_score": "abc", "vote_margin": 0.7}')
+            t = app.Tuning.load(p)
+        self.assertEqual(t.min_score, 0.5)
+        self.assertEqual(t.vote_margin, 0.7)
+
+    def test_json_que_nao_e_objeto_usa_o_padrao(self):
+        for payload in ("null", "[]", '"texto"'):
+            with self.subTest(payload=payload):
+                with tempfile.TemporaryDirectory() as tmp:
+                    p = Path(tmp) / "t.json"
+                    p.write_text(payload)
+                    t = app.Tuning.load(p)
+                self.assertEqual(t.min_score, 0.5)
+                self.assertEqual(t.vote_margin, 0.6)
+
+    def test_nan_e_infinito_nao_contaminam_o_tuning(self):
+        for payload in ('{"min_score": NaN}', '{"min_score": Infinity}'):
+            with self.subTest(payload=payload):
+                with tempfile.TemporaryDirectory() as tmp:
+                    p = Path(tmp) / "t.json"
+                    p.write_text(payload)
+                    t = app.Tuning.load(p)
+                self.assertEqual(t.min_score, 0.5)
+
+
+class TestWindowSetup(unittest.TestCase):
+    """A janela e criada uma vez; o resize por quadro brigava com o usuario."""
+
+    @staticmethod
+    def _display():
+        return np.zeros((480, 640, 3), np.uint8)
+
+    def test_janela_normal_e_redimensionada_uma_vez(self):
+        args = app.parse_args([])
+        with (
+            mock.patch.object(app.cv2, "namedWindow") as named,
+            mock.patch.object(app.cv2, "resizeWindow") as resized,
+        ):
+            app._init_window(args, self._display())
+        named.assert_called_once_with(app.WINDOW, app.cv2.WINDOW_NORMAL)
+        resized.assert_called_once()
+
+    def test_fullscreen_nao_redimensiona(self):
+        args = app.parse_args(["--fullscreen"])
+        with (
+            mock.patch.object(app.cv2, "namedWindow") as named,
+            mock.patch.object(app.cv2, "resizeWindow") as resized,
+        ):
+            app._init_window(args, self._display())
+        named.assert_called_once_with(app.WINDOW, app.cv2.WINDOW_FULLSCREEN)
+        resized.assert_not_called()
+
+    def test_tamanho_explicito_vai_para_o_resize(self):
+        args = app.parse_args(["--width", "4000", "--height", "3000"])
+        with (
+            mock.patch.object(app, "_fit_window", return_value=(800, 600)) as fit,
+            mock.patch.object(app.cv2, "namedWindow"),
+            mock.patch.object(app.cv2, "resizeWindow") as resized,
+        ):
+            app._init_window(args, self._display())
+        fit.assert_called_once_with(4000, 3000)
+        resized.assert_called_once_with(app.WINDOW, 800, 600)
+
 
 class TestTuningKeys(unittest.TestCase):
     """Teclas + / - / [ / ] pelo helper, sem janela de video."""

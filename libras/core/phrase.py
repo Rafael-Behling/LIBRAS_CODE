@@ -125,6 +125,12 @@ class PhraseBuilder:
         """Quadros ja sustentados na corrida atual (o anel de progresso do HUD)."""
         return self._hold
 
+    @property
+    def locked(self) -> bool:
+        """Corrida travada apos aceitar uma letra: a proxima so entra quando
+        a mao sair da pose. O HUD usa isso para pedir "solte a pose"."""
+        return self._locked
+
     def backspace(self) -> None:
         if self._text:
             self._text.pop()

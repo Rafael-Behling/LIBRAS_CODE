@@ -7,8 +7,9 @@ acertarias arbitrarias; regras sao legiveis e ajustaveis.
 
 Ambiguidade assumida e explicita: varias letras tem a MESMA pose e so se
 distinguem por posicao, movimento ou orientacao. 'A', 'L' e 'D' sao o mesmo
-configuracao de dedos com o polegar em tres lugares; 'E', 'M', 'O' e 'X' sao
-mao fechada. Este modulo devolve `candidates` com todas as leituras plausiveis
+configuracao de dedos com o polegar em tres lugares; 'E', 'O' e 'X' sao
+mao fechada, enquanto 'M' e 'N' apontam os dedos para baixo. Este modulo
+devolve `candidates` com todas as leituras plausiveis
 e um `needs` indicando o que falta para decidir. O app usa isso para pedir ao
 usuario um ajuste, em vez de chutar uma letra.
 """
@@ -60,7 +61,7 @@ LETTERS: tuple = (
     Letter("J", TL, (0, 0, 0, 1), "movimento em J"),
     Letter("K", TA, (1, 1, 0, 0)),
     Letter("L", TL, (1, 0, 0, 0), "direcao e angulacao do indicador"),
-    Letter("M", TD, (0, 0, 0, 0), "posicao do polegar"),
+    Letter("M", TA, (1, 1, 1, 0), "direcao dos dedos (para baixo)"),
     Letter("N", TD, (1, 1, 0, 0)),
     Letter("O", TC, (0, 0, 0, 0), "abertura dos dedos"),
     Letter("P", TC, (1, 1, 0, 0)),
@@ -70,14 +71,14 @@ LETTERS: tuple = (
     Letter("T", TD, (0, 0, 0, 1)),
     Letter("U", TL, (1, 1, 0, 0), "posicao: lado a lado ou juntos"),
     Letter("V", TL, (1, 1, 0, 0), "posicao: separados ou juntos"),
-    Letter("W", TL, (1, 1, 1, 0)),
+    Letter("W", TC, (1, 1, 1, 0), "direcao dos dedos (para cima)"),
     Letter("X", TX, (0, 0, 0, 0)),
     Letter("Y", TL, (0, 0, 0, 1), "direcao e curvatura do mininho"),
     Letter("Z", TL, (0, 0, 0, 1), "movimento em Z"),
 )
 
-# letras que so se distinguem por trajetoria, nao por pose
-MOTION_LETTERS = frozenset("JZW")
+# letras que so existem com movimento: a pose parada nao as representa
+MOTION_LETTERS = frozenset("JZ")
 
 # Em Libras, 6 letras do alfabeto manual sao dinamicas (tem movimento): H, J,
 # K, X, Y, Z. As outras 20 sao estaticas. Um classificador de quadro unico nao
@@ -227,6 +228,12 @@ TRANSITION_PATH = 0.14
 MOTION_PATH = 0.04          # movimento deliberado comeca por aqui
 MOTION_CLEAR_PATH = 0.10    # acima disso, so as letras de movimento valem
 
+# giramento total (radianos) que caracteriza o gancho da J: a curva do fim
+# soma ~1.6 rad no sintetizador dos testes e curvas reais ficam na mesma
+# faixa. A Z tambem gira muito, mas em DUAS quinas -- quem separa as duas e
+# o `corners` do perfil; o `turn` so atesta que houve curva continua.
+TURN_HOOK = 1.2
+
 
 def _recognise_motion(history, motion_clf) -> LetterGuess | None:
     """Leitura temporal das letras de movimento.
@@ -259,7 +266,7 @@ def _recognise_motion(history, motion_clf) -> LetterGuess | None:
 # (H/K ~ U/V/N; X ~ S/E; Y ~ I) que o modelo aprendeu com as amostras do
 # proprio usuario -- as regras so valem para elas quando o modelo nao esta
 # lendo o irmao com confianca.
-_MOTION_ONLY = frozenset("JZ")
+_MOTION_ONLY = MOTION_LETTERS
 
 # Poses irma conhecidas pelo modelo: leitura confiante do modelo nessas
 # classes desativa o atalho das regras para a letra dinamica. A familia de
@@ -331,6 +338,10 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
     # C para B, porque o C real e um arco bem mais suave do que parecia.
     arc = float(f.curl[1:].mean())
 
+    # perfil de trajetoria, calculado uma vez: o `refine` roda por letra e
+    # recomputar por letra e desperdicio
+    prof = history.profile() if history is not None and len(history) >= 6 else None
+
     # desempate dentro do mesmo padrao de dedos
     def refine(let: Letter) -> float:
         """0.5 base + sinais que separam as letras de mesma pose."""
@@ -346,8 +357,18 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
                 s -= 0.1
             if let.name in ("U", "V") and not upright:
                 s -= 0.1
-        if let.name in ("E", "M", "S", "X", "A", "B", "C", "D"):
+        if let.name in ("E", "S", "X", "A", "B", "C", "D"):
             s += 0.2 if upright else -0.2
+        if let.name in ("M", "N", "W"):
+            # Em Libras M e N apontam os dedos para baixo; W aponta para cima.
+            # M e W compartilham os tres dedos estendidos, entao a direcao e o
+            # que decide quando o polegar cai na mesma forma.
+            downward = float(np.sin(np.radians(f.orientation))) > 0.3
+            upward = float(np.sin(np.radians(f.orientation))) < -0.3
+            if let.name == "W":
+                s += 0.3 if upward else -0.3
+            else:
+                s += 0.3 if downward else -0.3
         if let.name in ("B", "C"):
             # B e C compartilham a pose-base (quatro dedos para fora da palma) e o
             # polegar costuma sair lateral nos dois; o que os separa e a
@@ -363,11 +384,12 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
         if let.name in ("D", "L"):
             # D e L sao a MESMA pose de dedos (so o indicador estendido); separa
             # pela abertura polegar-indicador: em L os dois ficam estendidos e
-            # afastados, formando o "L", com as pontas longe (~1.2 medidas); em
-            # D o polegar dobra junto ao indicador, pontas perto (~0.7). A forma
-            # do polegar sozinha nao serve: o D real sai lido como lateral/c.
+            # afastados, formando o "L", com as pontas longe (~1.0-1.2 medidas);
+            # em D o polegar dobra junto ao indicador, pontas perto (~0.7). A
+            # forma do polegar sozinha nao serve: o D real sai lido como
+            # lateral/c. O corte em 0.9 fica no vale entre as duas medidas.
             gap = float(np.linalg.norm(f.tips_local[0] - f.tips_local[1]))
-            wide = gap > 1.0
+            wide = gap > 0.9
             if let.name == "L":
                 s += 0.35 if wide else -0.35
             else:  # D
@@ -378,15 +400,24 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
                 s += 0.1
             if let.name in ("I", "Y") and upright:
                 s += 0.05
-            if let.name == "Y":
-                s += 0.1 if f.curl[4] > 0.3 else -0.02
-            # historico: usar trajetoria para ajudar a distinguir J/Z
-            if history is not None and len(history) >= 6:
-                strt = history.straightness()
-                if let.name == "Z" and strt > 0.6:
-                    s += 0.1
-                if let.name == "J" and strt < 0.4:
-                    s += 0.1
+            # J e Z so existem com movimento, e o que separa uma da outra e a
+            # FORMA do caminho, nao o tamanho: a Z e tres trechos retos com
+            # duas quinas; a J e um traco com gancho curvo no fim, sem quina.
+            # A straightness sozinha nao separa (as duas ficam ~0.5) -- quinas
+            # e giramento acumulado do perfil sim.
+            if prof is not None and let.name in ("J", "Z"):
+                quinas = prof.corners >= 2
+                gancho = prof.corners <= 1 and prof.turn >= TURN_HOOK
+                if let.name == "Z":
+                    if quinas and prof.vertical_frac < 0.8:
+                        s += 0.25
+                    elif gancho:
+                        s -= 0.2
+                else:  # J
+                    if gancho:
+                        s += 0.25
+                    elif quinas:
+                        s -= 0.2
         return s
 
     same = [let for let in LETTERS if let.fingers == pattern and let.thumb == thumb]
@@ -398,6 +429,11 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
     # sem isso, arco apertado virava A e arco medio virava B.
     if pattern == (1, 1, 1, 1):
         same = [let for let in LETTERS if let.name in ("B", "C")]
+    elif pattern == (1, 1, 1, 0):
+        # M e W compartilham os tres dedos estendidos; em Libras M aponta para
+        # baixo e W para cima, e a direcao decide mesmo quando o polegar cai
+        # na mesma forma.
+        same = [let for let in LETTERS if let.name in ("M", "W")]
     elif tuple(out) == (1, 1, 1, 1) and arc > ARC_BC:
         same = [let for let in LETTERS if let.name == "C"]
     elif pattern == (1, 0, 0, 0):

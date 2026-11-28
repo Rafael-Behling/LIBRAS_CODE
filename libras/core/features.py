@@ -210,6 +210,9 @@ class MotionFeatures:
     `delta` e a variacao por frame normalizada; os valores sao pequenos em
     videos com pouca mudanca, e por isso sao multiplicados por 10 para ficar
     na mesma ordem de grandeza das features estaticas.
+
+    A straightness e uma medida da JANELA, nao do quadro: ela fica em
+    `HandHistory.straightness()` e entra no vetor por `HandHistory.vector()`.
     """
 
     velocity: np.ndarray  # (5,) velocidade de dobradilha
@@ -217,8 +220,7 @@ class MotionFeatures:
     center_velocity: np.ndarray  # (2,) velocidade do centro da mao
     acceleration: np.ndarray  # (5,) segunda derivada da dobradilha
     spread: float  # 0..1, abertura dos dedos
-    path_length: float  # deslocamento acumulado normalizado
-    straightness: float  # 0 ida-e-volta, 1 movimento em linha reta
+    path_length: float  # deslocamento do centro no quadro
 
     def vector(self) -> np.ndarray:
         return np.concatenate(
@@ -227,7 +229,7 @@ class MotionFeatures:
                 self.tip_velocity.ravel() * 10.0,
                 self.center_velocity.ravel() * 10.0,
                 self.acceleration * 10.0,
-                [self.spread, self.path_length, self.straightness],
+                [self.spread, self.path_length],
             ]
         ).astype(np.float32)
 
@@ -237,7 +239,7 @@ class MotionFeatures:
         n += [f"tipvel_{f}_{ax}" for f in FINGERS for ax in ("x", "y")]
         n += ["cvel_x", "cvel_y"]
         n += [f"acc_{f}" for f in FINGERS]
-        n += ["spread", "path_len", "straight"]
+        n += ["spread", "path_len"]
         return n
 
 
@@ -271,8 +273,46 @@ def motion_features(
         acceleration=acc.astype(np.float32),
         spread=spread,
         path_length=path,
-        straightness=0.0,
     )
+
+
+# --- perfil de trajetoria --------------------------------------------------
+
+# passo minimo (unidades de frame) para um deslocamento valer como direcao:
+# abaixo disso e tremor, e tremor nao tem direcao estavel -- contar quina de
+# tremor encheria o gancho da J de quinas falsas. Uma mao parada anda ~0.005
+# por quadro (recent_path < 0.02 em 4 quadros) e um sinal deliberado anda
+# ~0.02-0.05, entao o corte fica no intervalo vazio entre os dois.
+STEP_FLOOR = 0.008
+
+# angulo (graus) entre dois passos consecutivos a partir do qual a direcao
+# virou de jeito brusco: uma quina. O gancho da J gira devagar (poucos graus
+# por quadro) e nao conta quina; a Z muda de lado duas vezes, e cada virada
+# passa dos 100 graus.
+CORNER_ANGLE = 60.0
+
+
+@dataclass
+class TrajectoryProfile:
+    """Geometria do caminho recente do centro da mao.
+
+    `recent_path` e `straightness` dizem QUANTO a mao andou; as letras que so
+    existem com movimento (J, Z) se distinguem por COMO andou: a Z e tres
+    trechos retos com duas quinas, a J e um traco longo com gancho curvo no
+    fim, sem quina nenhuma.
+
+    `corners` conta as quinas; `turn` e o giramento total acumulado, em
+    radianos -- uma curva continua soma bastante sem nunca virar quina; e
+    `vertical_frac` e a fracao do caminho na direcao vertical (o traco
+    principal da J desce, o da Z corre na horizontal).
+    """
+
+    corners: int
+    turn: float
+    net: float
+    path: float
+    straightness: float
+    vertical_frac: float
 
 
 @dataclass
@@ -358,8 +398,45 @@ class HandHistory:
         straight_dist = float(np.linalg.norm(c[-1] - c[0]))
         return float(np.clip(2.0 * straight_dist / path, 0.0, 1.0))
 
+    def profile(self, k: int = 12) -> TrajectoryProfile:
+        """Perfil geometrico do caminho dos ultimos `k` quadros.
+
+        E a leitura de COMO a mao andou, para as letras que so existem com
+        movimento: a Z vem de duas quinas (tres trechos retos) e a J de um
+        gancho curvo (giramento acumulado sem quina). Passos menores que
+        STEP_FLOOR entram so no comprimento do caminho, nao na direcao --
+        quina e giramento medem DIRECAO, e tremor nao tem uma.
+        """
+        if len(self.centers) < 3:
+            return TrajectoryProfile(0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        c = np.array(self.centers[-(k + 1):], np.float32)
+        steps = np.diff(c, axis=0)
+        lens = np.linalg.norm(steps, axis=1)
+        net = float(np.linalg.norm(c[-1] - c[0]))
+        path = float(lens.sum())
+        straight = float(np.clip(net / path, 0.0, 1.0)) if path > 1e-9 else 0.0
+        v = steps[lens >= STEP_FLOOR]
+        ln = lens[lens >= STEP_FLOOR]
+        if len(ln) < 2:
+            return TrajectoryProfile(0, 0.0, net, path, straight, 0.0)
+        turn = 0.0
+        corners = 0
+        for i in range(1, len(v)):
+            cosang = float(np.clip(np.dot(v[i - 1], v[i]) / (ln[i - 1] * ln[i]), -1.0, 1.0))
+            ang = math.acos(cosang)
+            turn += ang
+            if math.degrees(ang) >= CORNER_ANGLE:
+                corners += 1
+        vertical = float(np.abs(v[:, 1]).sum() / ln.sum())
+        return TrajectoryProfile(corners, turn, net, path, straight, vertical)
+
     def vector(self) -> np.ndarray:
-        """Estatico + movimento + resumo da trajetoria."""
+        """Estatico + movimento + resumo da trajetoria.
+
+        O perfil de trajetoria (quinas, giramento, fracao vertical) entra no
+        vetor para o modelo temporal: quadro a quadro ele nao consegue ver
+        que a mao fez duas quinas -- isso so aparece no resumo do caminho.
+        """
         if not self.poses:
             return np.zeros(0, np.float32)
         parts = [self.poses[-1].vector()]
@@ -367,8 +444,14 @@ class HandHistory:
         if m is not None:
             parts.append(m.vector())
         parts.append(np.array([self.displacement(), self.straightness()], np.float32))
+        prof = self.profile()
+        parts.append(np.array([prof.corners, prof.turn, prof.vertical_frac], np.float32))
         return np.concatenate(parts).astype(np.float32)
 
     @staticmethod
     def names() -> list:
-        return HandFeatures.names() + MotionFeatures.names() + ["displacement", "straightness"]
+        return (
+            HandFeatures.names()
+            + MotionFeatures.names()
+            + ["displacement", "straightness", "corners", "turn", "vertical_frac"]
+        )

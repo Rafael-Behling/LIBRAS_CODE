@@ -19,9 +19,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_dactylology import pose
 
+from libras.core.features import hand_features
 from libras.signs.classifier import LetterClassifier
 from libras.signs.dactylology import DYNAMIC_LETTERS
-from tools.train_classifier import burst_windows, load_windows, split_bursts, train_motion
+from tools.train_classifier import (
+    burst_windows,
+    is_clean_l,
+    load_features,
+    load_windows,
+    split_bursts,
+    train_motion,
+)
 
 # trajetorias distintas por letra: deslocamento do centro em unidades de
 # frame, por pontos-chave interpolados (uma H sai para a direita, uma J
@@ -91,6 +99,62 @@ def _seq_bursts(letras, por_letra=3, n=18):
         for _ in range(por_letra):
             out.append((letter, burst(letter, n)))
     return out
+
+
+class TestLoadFeatures(unittest.TestCase):
+    """O split estatico usa os grupos do dataset, nao a amostra solta."""
+
+    def test_grupos_acompanham_as_amostras_filtradas(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "s.npz"
+            _salvar(p, [("H", burst("H", 6)), ("Z", burst("Z", 6))])
+            X, y, groups = load_features(p, drop={"Z"})
+        self.assertEqual(len(X), len(y))
+        self.assertEqual(len(groups), len(y))
+        self.assertEqual(set(y), {"H"})
+        self.assertEqual(set(groups), {0})
+
+    def test_dataset_sem_grupos_usa_um_grupo_por_amostra(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "s.npz"
+            _salvar(p, [("H", burst("H", 6))])
+            d = np.load(p, allow_pickle=False)
+            np.savez_compressed(
+                p,
+                landmarks=d["landmarks"],
+                labels=d["labels"],
+                presence=d["presence"],
+                handedness=d["handedness"],
+            )
+            X, y, groups = load_features(p, drop=set())
+        self.assertEqual(len(X), len(y))
+        self.assertEqual(len(groups), len(y))
+        self.assertEqual(groups, list(range(len(y))))
+
+    def test_l_limpo_e_aumentado_e_transicoes_ficam_de_fora(self):
+        """L so entra com indicador esticado; copias e sinteticas herdam o grupo."""
+        l_frames = [(pose("L", rotation=(i % 3 - 1) * 3.0, scale=0.20), i / 30.0) for i in range(4)]
+        w_frames = [(pose("W", rotation=(i % 3 - 1) * 3.0, scale=0.20), i / 30.0) for i in range(4)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "s.npz"
+            _salvar(
+                p,
+                [
+                    ("L", l_frames),  # pose correta de L
+                    ("L", w_frames),  # transicao rotulada como L: descartar
+                    ("W", w_frames),  # W de verdade: manter
+                ],
+            )
+            X, y, groups = load_features(p, drop=set(), clean_l=True, augment_l=3, synthetic_l=5)
+        self.assertEqual(len(X), len(y))
+        self.assertEqual(len(groups), len(y))
+        self.assertEqual(y.count("W"), 4)
+        self.assertEqual(y.count("L"), 4 + 4 * 3 + 5)
+        l_groups = {g for g, letra in zip(groups, y, strict=True) if letra == "L"}
+        self.assertEqual(l_groups, {0})
+        self.assertTrue(is_clean_l(hand_features(pose("L"))))
+        self.assertFalse(is_clean_l(hand_features(pose("W"))))
+        self.assertFalse(is_clean_l(hand_features(pose("A"))))
 
 
 class TestBurstWindows(unittest.TestCase):
