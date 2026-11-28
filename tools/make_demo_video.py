@@ -39,14 +39,14 @@ def pose_for(letter):
     )
 
 
-SKIN = (150, 175, 205)  # BGR, dentro da faixa YCrCb usada pelo tracker
+SKIN = (150, 175, 205)  # BGR, cor da mao desenhada (o tracker usa TFLite)
 SKIN_DARK = (120, 145, 175)
 BG = (30, 30, 30)
 
 
 def draw(hand, letter):
-    """Desenha a mao com pele, para o detector de pele e o landmarker
-    encontrarem algo. Um boneco de linhas nao e detectado."""
+    """Desenha a mao com pele para o detector de palma e o landmarker
+    TFLite encontrarem algo. Um boneco de linhas nao e detectado."""
     img = np.full((H, W, 3), BG, np.uint8)
     px = hand.landmarks[:, :2] * np.array([W, H])
     pi = px.astype(int)

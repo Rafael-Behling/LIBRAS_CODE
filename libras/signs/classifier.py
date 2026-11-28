@@ -5,8 +5,8 @@ letras, mas os pares de mesma pose (D/L, B/C, ...) dependem de limiares
 frageis, medidos para uma mao e um angulo. Com amostras rotuladas do proprio
 usuario, um classificador aprende esses limiares sozinho e generaliza melhor.
 
-Sem sklearn de proposito: o projeto so depende de numpy/opencv/litert, e uma
-regressao softmax cabe em poucas linhas. O modelo e pequeno (49 features x
+Sem sklearn de proposito: o projeto so depende de numpy/opencv/litert/pillow,
+e uma regressao softmax cabe em poucas linhas. O modelo e pequeno (49 features x
 poucas dezenas de classes), entao treina em segundos na CPU.
 
 O vetor de entrada e o `HandFeatures.vector()` de `libras.core.features`.

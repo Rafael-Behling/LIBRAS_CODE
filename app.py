@@ -5,8 +5,8 @@ Uso:
     python app.py                # webcam 0
     python app.py --source video.mp4 --no-gui
 
-Ou, com o pacote instalado:
-    pip install .
+Ou, com o pacote instalado no sistema (sem venv):
+    sudo python3 -m pip install --break-system-packages -e .
     libras                       # mesmo app, via [project.scripts]
 """
 

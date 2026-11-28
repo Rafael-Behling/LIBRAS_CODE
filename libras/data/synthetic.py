@@ -1,7 +1,7 @@
 """Gera poses sinteticas de mao para testar as regras de datilologia.
 
-Nao substitui dados reais de Libras -- o alvo e apenas exercitar a
-classificacao de forma reprodutivel, ja que nao ha dataset no projeto.
+Nao substitui os dados reais de `data/samples.npz` -- o alvo e exercitar a
+classificacao de forma reprodutivel nos testes e em `--synthetic-l`.
 Uma mao de 21 landmarks e montada como uma arvore: pulso -> cinco cadeia de
 dedos, cada uma com angulos de dobradilha controlados.
 """

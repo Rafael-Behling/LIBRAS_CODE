@@ -3,8 +3,8 @@
 O desenho usa paineis de vidro arredondados (cantos suaves, contorno de 1
 px, veu semitransparente), chips de status com um ponto pulsante e uma
 barra inferior unificada: o chip da letra em leitura, a frase grande e um
-medidor de confianca na rotacao temporal. Sem brackets sci-fi: o que
-encosta na tela sao superficies com cantos, nao contornos abertos.
+medidor de confianca na rotacao temporal. Sem moldura sci-fi: so a caixa da
+mao marca os cantos; o resto sao superficies com cantos arredondados.
 
 Tudo e desenhado direto no frame (BGR, uint8). Os paineis arredondados
 saem de tiles RGBA montados com Pillow (a mesma infraestrutura do texto).
@@ -721,7 +721,7 @@ class Hud:
     ) -> None:
         """Lanes da votacao: cada candidato com o peso que ja acumulou.
 
-        As larguras sao relacoes entre os os pesos das lanes exibidas, o
+        As larguras sao relacoes entre os pesos das lanes exibidas, o
         que torna a vantagem do lider direta de ler. O rotulo do percentil
         quantiza em passos de 5% para o cache de texto bater.
         """
@@ -846,6 +846,8 @@ class Hud:
             ("C", "limpar a frase"),
             ("ENTER", "salvar a frase no histórico"),
             ("S", "falar a frase (tts local)"),
+            ("+ / -", "piso de confiança"),
+            ("[ / ]", "margem de votos"),
             ("H", "abrir o histórico"),
             ("T", "alternar tema claro/escuro"),
             ("?  /", "abrir esta ajuda"),

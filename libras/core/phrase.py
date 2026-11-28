@@ -122,7 +122,7 @@ class PhraseBuilder:
 
     @property
     def hold_progress(self) -> int:
-        """Quadros ja sustentados na corrida atual (o anel de progresso do HUD)."""
+        """Quadros ja sustentados na corrida atual (a barra de permanencia do HUD)."""
         return self._hold
 
     @property

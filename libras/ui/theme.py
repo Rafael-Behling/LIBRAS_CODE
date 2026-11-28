@@ -1,9 +1,9 @@
 """Tema visual do HUD: paleta, tipografia e tokens de estilo.
 
-O HUD e um overlay discreto de linha, no estilo sci-fi: quase sem superficie
-preenchida, so contornos finos, rotulos em caixa alta espaçados e um brilho
-ciano. A paleta sai do `slides.html` (ciano #38bdf8, ambar #f59e0b) sobre um
-fundo quase preto.
+O HUD e um overlay de paineis de vidro: superficies arredondadas
+semitransparentes, contornos finos, rotulos em caixa alta espaçados e um
+brilho ciano. A paleta sai do `slides.html` (ciano #38bdf8, ambar #f59e0b)
+sobre um fundo quase preto.
 
 O tema claro inverte os valores para ambientes iluminados; a estrutura de
 tokens e a mesma, nao um desenho novo -- o HUD so le a paleta.
@@ -23,15 +23,14 @@ RGB = tuple  # (r, g, b)
 class Theme:
     """Tokens de cor e de estilo de um tema.
 
-    `glass_tint` e `glass_alpha` descrevem um veu escuro por tras do texto: o
-    suficiente para o texto aparecer sobre qualquer video, e nada mais -- e um
-    degradê de escurecimento, nao um painel de vidro.
+    `glass_tint` e `glass_alpha` descrevem o vidro dos paineis: o suficiente
+    para o texto aparecer sobre qualquer video, sem esconder a cena.
     """
 
     name: str
     dark: bool
 
-    bg: RGB  # fundo da moldura (tambem o veu do degrade)
+    bg: RGB  # fundo da moldura (tambem o vidro dos paineis)
     surface: RGB  # superficie solida minima (chips, keycaps)
     glass_tint: RGB  # cor do veu atras do texto
     glass_alpha: float
@@ -133,7 +132,7 @@ def toggle(theme: Theme) -> Theme:
 
 
 def dim(theme: Theme, amount: float) -> Theme:
-    """Copia do tema com menos brilho de linha e de glow (para o degrade)."""
+    """Copia do tema com menos brilho de linha e de glow (painel apagado)."""
     a = max(0.0, min(1.0, amount))
     return replace(theme, line_alpha=theme.line_alpha * a, glow=theme.glow * a)
 

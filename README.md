@@ -18,6 +18,8 @@ libras
 
 Sem sudo, use `python3 -m pip install --user --break-system-packages` nos dois
 comandos. O `--break-system-packages` e necessario no Arch por causa do PEP 668.
+Modelos, tuning e dataset usam caminhos relativos: execute o app no diretorio
+do projeto.
 
 Modelos (MediaPipe hand landmarker) sao baixados automaticamente em `models/`
 na primeira execucao. O `.task` e um zip: o app extrai os dois detectores
@@ -27,7 +29,7 @@ necessarios.
 ## Uso
 
 ```
-libras --camera 0              # webcam 0 (de qualquer diretorio)
+libras --camera 0              # webcam 0 (no diretorio do projeto)
 python app.py --source video.mp4
 python app.py --source video.mp4 --no-gui   # sem janela, so no terminal
 ```

@@ -3,7 +3,7 @@
 Uso:
     python tools/check_letters.py                # L e C
     python tools/check_letters.py --letters LCM
-    python tools/check_letters.py --samples data/samples.backup.npz
+    python tools/check_letters.py --samples data/samples.backup-20260101-120000.npz
 
 Serve para comparar antes/depois de regravar: mostra acuracia e para quais
 letras cada amostra esta sendo trocada. Se as amostras de L continuarem

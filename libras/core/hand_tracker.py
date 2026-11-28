@@ -656,8 +656,9 @@ class HandTracker:
     def _smooth(self, hands: list) -> None:
         """Suaviza os landmarks contra a track do quadro anterior.
 
-        A deteccao de palma roda em todo frame, entao nao ha track morta para
-        manter: o que a track guarda e o esqueleto anterior, so para tirar o
+        A deteccao de palma roda a cada `palm_every` quadros, entao a track
+        reusa as palmas do ultimo detector: o que a track guarda e o esqueleto
+        anterior, so para tirar o
         tremor que viraria jitter nas features. Uma mao que some da tela por
         alguns quadros volta sem historico, e `smooth` volta a 0.
         """

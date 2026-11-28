@@ -136,7 +136,7 @@ def draw(frame, label, recording, counts, session, total, fps, guia=None):
     cv2.putText(out, linha[-90:], (16, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (160, 160, 160), 1)
     cv2.putText(
         out,
-        "[A-Z] letra  [espaco] pausa  [0] limpar sessao  [ESC] sair",
+        "[A-Z] letra  [espaco] pausa  [ENTER] rajada  [0] limpar  [ESC] sair",
         (16, h - 36),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.45,

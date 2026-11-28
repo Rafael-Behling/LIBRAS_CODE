@@ -207,7 +207,7 @@ def hand_features(hand: Hand) -> HandFeatures:
 class MotionFeatures:
     """Como a pose mudou, em unidades de articulacao por segundo.
 
-    `delta` e a variacao por frame normalizada; os valores sao pequenos em
+    `velocity` e a variacao por frame normalizada; os valores sao pequenos em
     videos com pouca mudanca, e por isso sao multiplicados por 10 para ficar
     na mesma ordem de grandeza das features estaticas.
 

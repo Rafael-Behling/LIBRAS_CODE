@@ -4,7 +4,7 @@ Uso:
     python app.py                # webcam 0
     python app.py --camera 1
     python app.py --source video.mp4
-    pip install . && libras      # comando instalado pelo pacote
+    libras                       # comando instalado com o pacote
 
 O loop principal de video e teclado fica em `main`; as pecas de apoio:
 

@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 from typing import ClassVar
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from libras.core.features import HandHistory
@@ -283,8 +285,6 @@ class TestTrajetoriaJZ(unittest.TestCase):
         self.assertIn("Z", g.candidates)
         self.assertTrue(g.ambiguous)
 
-
-import numpy as np
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

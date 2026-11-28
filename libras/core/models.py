@@ -12,7 +12,7 @@ MODEL_URL = (
 )
 DOWNLOAD_TIMEOUT = 30.0
 
-# (nome dentro do .task, tamanho minimo em bytes para considerar valido)
+# (nome dentro do .task, tamanho minimo em bytes do .tflite extraido)
 NEEDED = (
     ("hand_detector.tflite", 1_000_000),
     ("hand_landmarks_detector.tflite", 1_000_000),

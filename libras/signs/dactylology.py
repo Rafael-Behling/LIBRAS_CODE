@@ -1,17 +1,18 @@
-"""Reconhecedor de datilologia (A-Z) por regras geometricas.
+"""Leitura de datilologia (A-Z): classificador treinado + regras geometricas.
 
-Escolha: regras em vez de classificador treinado. O projeto nao tem dataset,
-e a datilologia e descrita por posicoes bem definidas -- quantos dedos
-estendidos e onde esta o polegar. Um classificador sem treino daria
-acertarias arbitrarias; regras sao legiveis e ajustaveis.
+`recognise` usa os modelos de `libras.signs.classifier` quando existem e cai
+para as regras onde o modelo nao decide (ou para as letras de movimento, que
+o classificador estatico nao cobre). As regras sao legiveis e ajustaveis:
+quantos dedos estao estendidos, onde esta o polegar e como a mao se moveu.
+O dataset real fica em `data/samples.npz` (`tools/collect_samples.py`).
 
 Ambiguidade assumida e explicita: varias letras tem a MESMA pose e so se
-distinguem por posicao, movimento ou orientacao. 'A', 'L' e 'D' sao o mesmo
+distinguem por posicao, movimento ou orientacao. 'A', 'L' e 'D' sao a mesma
 configuracao de dedos com o polegar em tres lugares; 'E', 'O' e 'X' sao
-mao fechada, enquanto 'M' e 'N' apontam os dedos para baixo. Este modulo
-devolve `candidates` com todas as leituras plausiveis
-e um `needs` indicando o que falta para decidir. O app usa isso para pedir ao
-usuario um ajuste, em vez de chutar uma letra.
+mao fechada, enquanto 'M' e 'N' apontam os dedos para baixo e 'W' para cima.
+Este modulo devolve `candidates` com todas as leituras plausiveis e um `needs`
+indicando o que falta para decidir; a frase usa a votacao temporal em vez de
+chutar uma letra.
 """
 
 from __future__ import annotations
@@ -456,7 +457,7 @@ def _recognise_rules(f: HandFeatures, history=None) -> LetterGuess | None:
             needs="posicao do polegar",
         )
 
-    # J, Z e W so existem como movimento. Sem historico -- ou com a mao
+    # J e Z so existem como movimento. Sem historico -- ou com a mao
     # parada -- nao ha como separa-las da letra estatica de mesma pose, entao
     # sao retiradas em vez de sorteadas. O teste e pelo caminho RECENTE (a
     # janela inteira acumula as transicoes do ultimo segundo e todo alfabeto

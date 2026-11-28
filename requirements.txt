@@ -13,3 +13,4 @@ ai-edge-litert>=2.0
 pillow>=10.0
 
 # Lint/format: ruff (ver pyproject.toml); roda com `ruff check` e `ruff format`
+ruff>=0.17
